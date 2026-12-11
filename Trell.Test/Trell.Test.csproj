@@ -23,6 +23,11 @@
     </PackageReference>
   </ItemGroup>
 
+  <!-- The app HTML corpus and policy, read by AppHtmlCorpusTest. -->
+  <ItemGroup>
+    <None Include="..\Trell\Apps\Policy\*.json" Link="AppPolicy\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\Trell.Engine\Trell.Engine.csproj" />
     <ProjectReference Include="..\Trell\Trell.csproj" />

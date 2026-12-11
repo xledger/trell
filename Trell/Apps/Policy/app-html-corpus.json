@@ -1,0 +1,209 @@
+{
+  "format": "trell-app-html-corpus/1",
+  "publicResources": {
+    "prefix": "https://assets.example.test/w/1/public/",
+    "files": ["logo.png", "img/photo.jpg"]
+  },
+  "cases": [
+    {
+      "name": "plain text stays",
+      "input": "Hello, world",
+      "expected": "Hello, world"
+    },
+    {
+      "name": "allowed elements stay",
+      "input": "<h1>Title</h1><p><strong>bold</strong> and <em>em</em></p><ul><li>one</li></ul>",
+      "expected": "<h1>Title</h1><p><strong>bold</strong> and <em>em</em></p><ul><li>one</li></ul>"
+    },
+    {
+      "name": "script goes with its content",
+      "input": "<p>a</p><script>alert(1)</script><p>b</p>",
+      "expected": "<p>a</p><p>b</p>"
+    },
+    {
+      "name": "style goes with its content",
+      "input": "<style>p { color: red }</style><p>x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "style attribute goes",
+      "input": "<p style=\"color: red\">x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "event handler attributes go",
+      "input": "<div onclick=\"alert(1)\" onmouseover=\"alert(2)\">x</div>",
+      "expected": "<div>x</div>"
+    },
+    {
+      "name": "links lose their element and keep their text",
+      "input": "<p><a href=\"https://example.com/\">go</a></p>",
+      "expected": "<p>go</p>"
+    },
+    {
+      "name": "javascript link keeps only its text",
+      "input": "<a href=\"javascript:alert(1)\">x</a>",
+      "expected": "x"
+    },
+    {
+      "name": "iframe goes with its content",
+      "input": "<iframe src=\"https://example.com/\"></iframe><p>x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "svg goes with its content",
+      "input": "<svg><circle r=\"1\"></circle></svg><p>x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "comments go",
+      "input": "<p>a<!-- secret -->b</p>",
+      "expected": "<p>ab</p>"
+    },
+    {
+      "name": "platform classes stay",
+      "input": "<div class=\"app-card app-stack\">x</div>",
+      "expected": "<div class=\"app-card app-stack\">x</div>"
+    },
+    {
+      "name": "class attribute goes when one class is not a platform class",
+      "input": "<div class=\"app-card evil\">x</div>",
+      "expected": "<div>x</div>"
+    },
+    {
+      "name": "empty class attribute goes",
+      "input": "<p class=\"\">x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "span without attributes is unwrapped",
+      "input": "<p><span>x</span></p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "span with an allowed attribute stays",
+      "input": "<span class=\"app-badge\">x</span>",
+      "expected": "<span class=\"app-badge\">x</span>"
+    },
+    {
+      "name": "id must be an identifier",
+      "input": "<div id=\"main\">a</div><div id=\"1bad\">b</div>",
+      "expected": "<div id=\"main\">a</div><div>b</div>"
+    },
+    {
+      "name": "id is not allowed on p",
+      "input": "<p id=\"main\">a</p>",
+      "expected": "<p>a</p>"
+    },
+    {
+      "name": "form keeps method and loses action",
+      "input": "<form method=\"POST\" action=\"https://example.com/steal\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form>",
+      "expected": "<form method=\"post\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form>"
+    },
+    {
+      "name": "password and file inputs lose their type",
+      "input": "<input type=\"password\" name=\"p\"><input type=\"file\" name=\"f\">",
+      "expected": "<input name=\"p\"><input name=\"f\">"
+    },
+    {
+      "name": "input without allowed attributes goes",
+      "input": "<p><input type=\"password\"></p>",
+      "expected": "<p></p>"
+    },
+    {
+      "name": "boolean attributes take their own name as value",
+      "input": "<input type=\"checkbox\" name=\"c\" checked><select name=\"s\" required=\"\"><option value=\"1\" selected=\"yes\">One</option></select>",
+      "expected": "<input type=\"checkbox\" name=\"c\" checked=\"checked\"><select name=\"s\" required=\"required\"><option value=\"1\" selected=\"selected\">One</option></select>"
+    },
+    {
+      "name": "numeric attributes must be digits",
+      "input": "<textarea name=\"t\" rows=\"3\" cols=\"x\">hi</textarea>",
+      "expected": "<textarea name=\"t\" rows=\"3\">hi</textarea>"
+    },
+    {
+      "name": "formaction goes",
+      "input": "<button type=\"submit\" formaction=\"https://example.com/\">Go</button>",
+      "expected": "<button type=\"submit\">Go</button>"
+    },
+    {
+      "name": "button type must be submit or reset",
+      "input": "<button type=\"button\">x</button>",
+      "expected": "<button>x</button>"
+    },
+    {
+      "name": "table cells keep colspan",
+      "input": "<table class=\"app-table\"><tr><td colspan=\"2\">x</td></tr></table>",
+      "expected": "<table class=\"app-table\"><tbody><tr><td colspan=\"2\">x</td></tr></tbody></table>"
+    },
+    {
+      "name": "image of a public resource stays",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png\" alt=\"Logo\" width=\"64\" height=\"32\" class=\"app-card\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" alt=\"Logo\" width=\"64\" height=\"32\" class=\"app-card\">"
+    },
+    {
+      "name": "image in a public subdirectory stays",
+      "input": "<p><img src=\"https://assets.example.test/w/1/public/img/photo.jpg\" alt=\"\"></p>",
+      "expected": "<p><img src=\"https://assets.example.test/w/1/public/img/photo.jpg\" alt=\"\"></p>"
+    },
+    {
+      "name": "image of a missing file goes",
+      "input": "<p><img src=\"https://assets.example.test/w/1/public/missing.png\" alt=\"x\"></p>",
+      "expected": "<p></p>"
+    },
+    {
+      "name": "image from another site goes",
+      "input": "<img src=\"https://example.com/track.png\">",
+      "expected": ""
+    },
+    {
+      "name": "image url must match exactly",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png?x=1\"><img src=\"HTTPS://assets.example.test/w/1/public/logo.png\"><img src=\"https://assets.example.test/w/1/public/../1/public/logo.png\">",
+      "expected": ""
+    },
+    {
+      "name": "data image goes",
+      "input": "<img src=\"data:image/png;base64,iVBORw0KGgo=\">",
+      "expected": ""
+    },
+    {
+      "name": "image keeps only allowed attributes",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png\" onerror=\"alert(1)\" width=\"100%\" srcset=\"https://example.com/a.png 2x\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\">"
+    },
+    {
+      "name": "unclosed tags are closed as a browser would",
+      "input": "<p><strong>x",
+      "expected": "<p><strong>x</strong></p>"
+    },
+    {
+      "name": "stray less-than is text",
+      "input": "1 < 2",
+      "expected": "1 &lt; 2"
+    },
+    {
+      "name": "noscript content does not become markup",
+      "input": "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></p></noscript>",
+      "expected": ""
+    },
+    {
+      "name": "template goes with its content",
+      "input": "<template><script>alert(1)</script></template>x",
+      "expected": "x"
+    },
+    {
+      "name": "unknown elements are unwrapped",
+      "input": "<custom-thing><b>x</b></custom-thing>",
+      "expected": "<b>x</b>"
+    },
+    {
+      "name": "meta and base go",
+      "input": "<meta http-equiv=\"refresh\" content=\"0;url=https://example.com/\"><base href=\"https://example.com/\">x",
+      "expected": "x"
+    },
+    {
+      "name": "textarea content stays text",
+      "input": "<textarea name=\"t\"><script>alert(1)</script></textarea>",
+      "expected": "<textarea name=\"t\">&lt;script&gt;alert(1)&lt;/script&gt;</textarea>"
+    }
+  ]
+}
