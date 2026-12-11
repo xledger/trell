@@ -31,7 +31,7 @@ EXAMPLES:
     trell serve
     trell run cron
     trell run upload example.csv
-    trell run-file my-file.js myFunction
+    trell run app --app hello
 
 OPTIONS:
     -h, --help    Prints help information
@@ -40,6 +40,7 @@ COMMANDS:
     init                                    Initialize directory with a new worker to get started with trell faster
     serve                                   Start trell as a server, accepting commands via gRPC
     run <handler-fn>                        Run a handler on the worker
+    dev                                     Serve the worker's apps on a local web server, as a host would
     run-file <file-name> <function-name>    Run a user-defined handler from a specified file
     install-skill                           Install the trell-worker skill, which teaches coding agents to write Trell workers
 ```
@@ -82,9 +83,95 @@ idle_timeout = "30s"
 
 A worker can keep files for browsers to load directly, such as images, in `.trell/resources/public/` in its code directory. Trell does not serve these files itself. A host that serves them sets `publicResourcesUrl` on the work order's `Workload` to the URL prefix of the directory, for example `https://assets.example.com/<worker>/<version>/public/`.
 
-The worker gets the URL of one file from `context.publicUrl(path)`, which returns the prefix followed by the path, with a `/` between them if the prefix does not end with one. The path is relative to `.trell/resources/public` and follows Trell's rules for code file names: letters, digits, `_`, `-`, `.`, and `/` only, no leading `/`, no `..` or `.` segments, no segment that starts or ends with `.`, and a case that matches the file on disk. The file and the directories that lead to it must not be symbolic links or junctions. `publicUrl` throws when the path breaks these rules, when the file does not exist, or when the work order has no `publicResourcesUrl`. `trell run` and `trell run-file` leave the field unset.
+The worker gets the URL of one file from `context.publicUrl(path)`, which returns the prefix followed by the path, with a `/` between them if the prefix does not end with one. The path is relative to `.trell/resources/public` and follows Trell's rules for code file names: letters, digits, `_`, `-`, `.`, and `/` only, no leading `/`, no `..` or `.` segments, no segment that starts or ends with `.`, and a case that matches the file on disk. The file and the directories that lead to it must not be symbolic links or junctions. `publicUrl` throws when the path breaks these rules, when the file does not exist, or when the work order has no `publicResourcesUrl`. `trell run cron`, `request`, and `upload` and `trell run-file` leave the field unset. `trell dev` and `trell run app` set it to the URL where `trell dev` serves the files; see [Apps](#apps).
 
 Because the path can hold only those characters, a host that serves the directory can match a request against the worker's files exactly.
+
+# Apps
+
+A worker can serve small web apps: pages of HTML with forms, shown to a signed-in person by the host. One worker can hold several apps. The host calls the worker's `handleAppRequest` handler for every page view and form post, and passes the app's name in `context.request.app`.
+
+```js
+async function handleAppRequest(context) {
+    const { request, viewer } = context;
+    if (request.method === "POST") {
+        // save request.form.title somewhere, then show the list again
+        return { redirect: "" };
+    }
+    return {
+        status: 200,
+        html: `<h1 class="app-heading">Tasks</h1>
+               <img src="${context.publicUrl("logo.png")}" alt="Logo" width="32" height="32">`,
+    };
+}
+
+export default { handleAppRequest };
+```
+
+## What the handler receives
+
+```ts
+context.request: {
+    method: "GET" | "POST",
+    path: string,                    // the path below the app's URL, "" for its root
+    query: Record<string, string>,   // a repeated parameter keeps its last value
+    form: Record<string, string>,    // only for a POST, from its URL-encoded body
+    app: string,                     // the app's name
+    view: { id: string },            // the same for every request within one page view
+}
+context.viewer:
+    | { kind: "user" }
+    | { kind: "user", user_id: number, owner_id: number, owner_team_id: number, user_title?: string }
+```
+
+The viewer is always a signed-in person. The host passes the ids only for an app whose owner has asked for them: `user_id` is the person, `owner_id` is the account they are signed in as, and `owner_team_id` is the account that owns the app. `context.env` and `context.publicUrl` work as for every other handler.
+
+A form has at most 100 fields, and each value at most 8192 characters; the host drops the rest. The body of a POST may be at most 64 KiB and must be `application/x-www-form-urlencoded`.
+
+## What the handler returns
+
+- `{ status, html }` shows a page. `status` is 200 or an error status from 400 to 599. `html` is the body of the page, at most 256 KiB in UTF-8.
+- `{ redirect: path }` sends the browser to `path` below the app's URL with a 303, so that a reload does not post the form again. `""` means the current URL, query string included. The path is made of segments of letters, digits, `.`, `_`, `~`, and `-` joined by `/`, with no `.` or `..` segment.
+
+Anything else, including a result over 1 MiB, counts as an invalid response, and the person sees an error page. So do a handler that throws, one that runs past its time limit, and a worker without `handleAppRequest`.
+
+## What the host does with the HTML
+
+The host sanitizes the HTML against an allowlist and keeps only what the allowlist names: basic text, list, table, and form elements; `id`, `for`, `name`, `value`, and a few other form attributes; and the class names that the platform stylesheet defines, such as `app-card`, `app-heading`, `app-button-primary`, and `app-table`. It removes scripts, styles, `style` attributes, links, form `action`s, and every other class. A form therefore always posts to the page it is on. The host inlines the platform stylesheet in the page and serves it in a sandbox with forms only, under a Content-Security-Policy that blocks scripts and every load except images from the worker's public resources.
+
+An `<img>` keeps its `src` only when the `src` is exactly the URL `context.publicUrl(path)` returns for an image in `.trell/resources/public`. Apps may show PNG, JPEG (`.jpg` or `.jpeg`), GIF, WebP, AVIF, ICO, and SVG files of at most 2 MB. `<img>` may also have `alt`, `width`, `height`, and `class`.
+
+The policy, the platform stylesheet, and a corpus of test cases are in [`Trell/Apps/Policy`](Trell/Apps/Policy), in a format that any host can load. Its README describes the format.
+
+## Developing apps locally
+
+`trell init --app` adds a starter app called `hello`: a `handleAppRequest` with a form, a `.trell/dev.toml`, and a sample image.
+
+`trell dev [--port n]` serves every app of the worker in the current directory on `http://localhost:7070/`, or the port that `.trell/dev.toml` or `--port` names. It serves an app at `/apps/<name>/`, and its sub-paths below that, for any name; the index page at `/` lists the apps in `.trell/dev.toml`. It runs `handleAppRequest` for each request the way a host would: it reads `.env` into `context.env`, decodes form posts, follows redirects, sanitizes the HTML, adds the platform stylesheet and the same headers, and serves `.trell/resources/public` at `/public/`. It logs every element and attribute that the sanitizer removed, and shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again for every request, so edits apply on reload. Each handler run may take 5 seconds to load and 10 seconds to run. In `trell dev`, `view.id` stays the same for an app until the server restarts.
+
+`.trell/dev.toml` lists the apps and says, for each, whether its handler sees the viewer's ids:
+
+```toml
+port = 7070                 # optional
+
+[apps.hello]
+viewer_identity = true      # context.viewer gets the ids below; false (the default) gives { kind: "user" }
+user_id = 1
+owner_id = 1
+owner_team_id = 1
+user_title = "Local user"
+
+[apps.reports]
+viewer_identity = false
+```
+
+`trell run app --app <name>` runs `handleAppRequest` once and prints the sanitized HTML on stdout, with log lines on stderr. `--method POST`, `--form key=value` (repeatable), `--query key=value` (repeatable), and `--path a/b` fill in the request. The command exits with 0 when the handler returns a valid response, and with 1 otherwise.
+
+```
+trell run app --app hello
+trell run app --app hello --method POST --form name=Ada
+```
+
 
 # Agent skill
 

@@ -1,0 +1,75 @@
+# Apps
+
+A host can show a worker's apps to signed-in people. For each page view and form post it calls the worker's `handleAppRequest` handler and shows the HTML the handler returns, after sanitizing it. One worker can hold several apps; the handler tells them apart by `context.request.app`.
+
+## Contract
+
+```ts
+context.request: {
+    method: "GET" | "POST",
+    path: string,                    // the path below the app's URL; "" for its root
+    query: Record<string, string>,   // a repeated parameter keeps its last value
+    form: Record<string, string>,    // filled only for a POST, from its body
+    app: string,                     // the app's name
+    view: { id: string },            // the same for every request within one page view
+}
+context.viewer:
+    | { kind: "user" }
+    | { kind: "user", user_id: number, owner_id: number, owner_team_id: number, user_title?: string }
+
+returns:
+    | { status: 200 | 400..599, html: string }   // html at most 256 KiB in UTF-8
+    | { redirect: string }                        // a path below the app's URL, sent as a 303
+```
+
+- The viewer is always a signed-in person. The ids appear only when the app's owner has turned on viewer identity: `user_id` is the person, `owner_id` the account they are signed in as, and `owner_team_id` the account that owns the app. Write code that works without them.
+- A POST body must be URL-encoded, at most 64 KiB. A form keeps its first 100 fields, and each value is cut to 8192 characters.
+- `redirect: ""` reloads the current URL, query string included. Any other redirect path is segments of letters, digits, `.`, `_`, `~`, and `-` joined by `/`, with no `.` or `..` segment; it may not hold a query string, `%`, or a leading `/`. Redirect after a successful POST, so that a reload does not post again.
+- Anything else counts as an invalid response and the person sees an error page. So does a handler that throws, times out, or does not exist. A result larger than 1 MiB is invalid too.
+- `context.env` and `context.publicUrl` work as in every handler.
+
+## What survives sanitizing
+
+The host parses the HTML as a browser would and keeps only what this list names. Everything else is removed; a removed element keeps its text and children, except `script`, `style`, `noscript`, `template`, `iframe`, `object`, `embed`, `svg`, `math`, `title`, and a few other legacy elements, which go with everything inside them.
+
+- Elements: `div span p h1`–`h6 strong em b i u br hr small blockquote pre code ul ol li dl dt dd table thead tbody tfoot tr td th caption form fieldset legend label button input select option optgroup textarea img`. A `<span>` or `<input>` with no attributes left is removed.
+- `class` on any of them, when every class is a platform class: `app-heading app-subheading app-text app-text-muted app-card app-divider app-stack app-row app-table app-label app-help-text app-error app-input app-select app-textarea app-button app-button-primary app-button-secondary app-badge app-badge-success app-badge-error`. One unknown class removes the whole attribute.
+- `id`, `for` on `label input select textarea button fieldset div span`, and `name` on `input select textarea button`: a letter, then up to 63 letters, digits, `_`, `.`, or `-`.
+- `value` on `input button option`; `placeholder` on `input textarea`.
+- `type` on `input`: `text number email tel date checkbox radio hidden submit search` (never `password` or `file`). `type` on `button`: `submit reset`. `method` on `form`: `get post`.
+- `required disabled readonly multiple checked selected` on form elements.
+- `maxlength min max step rows cols size` on `input textarea select`, and `colspan rowspan` on `td th`: digits only.
+- `img` with `src`, `alt`, `width`, `height` (digits), and `class`. `src` must be exactly a URL that `context.publicUrl(path)` returned for a `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, or `.svg` file of at most 2 MB in `.trell/resources/public`. Otherwise the whole `<img>` goes.
+
+There is no `href`, `action`, `formaction`, `target`, `style`, or event handler attribute. A form posts to the page it is on, and the handler decides what to show from `request.path`, `request.query`, and `request.form`. Navigate between pages with a GET form, or with a redirect after a POST.
+
+The page has no scripts and runs in a sandbox. Its Content-Security-Policy allows images only from the worker's public resources.
+
+## Local development
+
+```sh
+trell init --app                                   # worker.js with handleAppRequest, .trell/dev.toml, a sample logo
+trell dev                                          # http://localhost:7070/apps/<name>/ for any app name
+trell dev --port 8080
+trell run app --app hello                          # prints the sanitized HTML
+trell run app --app hello --method POST --form name=Ada --query tab=2 --path orders/42
+```
+
+`trell dev` runs the handler for each request as a host would, with the same sanitizer, stylesheet, headers, form handling, and redirects, and serves `.trell/resources/public` at `/public/`. It logs a warning for every element and attribute the sanitizer removed; read those logs when something does not show up. It shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again on every request. Each run may take 5 seconds to load and 10 to run.
+
+`trell run app` prints the sanitized HTML on stdout and logs on stderr. It exits with 0 for a valid response and 1 otherwise. Images get the URLs `trell dev` would serve them at.
+
+`.trell/dev.toml`:
+
+```toml
+port = 7070                 # optional
+
+[apps.hello]                # one table per app; trell dev's index page lists them
+viewer_identity = true      # false (the default) gives context.viewer = { kind: "user" }
+user_id = 1                 # the ids context.viewer carries when viewer_identity is true
+owner_id = 1
+owner_team_id = 1
+user_title = "Local user"
+```
+
+An app missing from the file still works at its URL, without viewer identity.

@@ -1,6 +1,6 @@
 ---
 name: trell-worker
-description: Write, run, and debug Trell workers. A worker is a JavaScript module (usually worker.js) that the Trell engine runs inside V8 through handlers such as onCronTrigger, onRequest, and onUpload. Use this skill whenever the user works in a directory containing Trell.toml or a Trell worker.js, mentions `trell init`, `trell run`, or `trell run-file`, asks to add or change a worker handler, store data in a worker's SQLite database, call an HTTP API from a worker, or asks why a worker fails, times out, or returns the wrong result, even if they only say "the worker". Trell is neither Node nor a browser, and many familiar globals are missing, so read this before writing any worker code.
+description: Write, run, and debug Trell workers. A worker is a JavaScript module (usually worker.js) that the Trell engine runs inside V8 through handlers such as onCronTrigger, onRequest, onUpload, and handleAppRequest, which serves web apps. Use this skill whenever the user works in a directory containing Trell.toml or a Trell worker.js, mentions `trell init`, `trell run`, `trell run-file`, or `trell dev`, writes or debugs an app, asks to add or change a worker handler, store data in a worker's SQLite database, call an HTTP API from a worker, or asks why a worker fails, times out, or returns the wrong result, even if they only say "the worker". Trell is neither Node nor a browser, and many familiar globals are missing, so read this before writing any worker code.
 ---
 
 # Writing Trell workers
@@ -47,6 +47,7 @@ Trell passes each handler a single `context` object. Trell builds it like this:
 | `onCronTrigger` | `context.trigger` | `{ cron: string, timestamp: Date }` |
 | `onRequest` | `context.request` | `{ url: string, method: string, headers: object, body: ArrayBuffer }` |
 | `onUpload` | `context.file` | a `File` with `name`, `type`, `size`, `text()`, `arrayBuffer()`, `bytes()`, `slice()` |
+| `handleAppRequest` | `context.request`, `context.viewer` | see "Apps" below |
 | any other exported name | `context.argv` | `string[]` |
 
 Handlers may be `async` or plain functions. Trell awaits a returned promise, passes the value through `JSON.stringify`, and sends the string back as the result message. A `Date` becomes an ISO string; returning nothing yields an empty message.
@@ -159,8 +160,29 @@ return `<img src="${src}" alt="Logo">`;
 - The path is relative to `.trell/resources/public` and follows the rules for file names in "Modules and files": letters, digits, `_`, `-`, `.`, and `/` only, no leading `/`, no `..` or `.` segments, no segment that starts or ends with `.`, and the case must match the file on disk. A path with a space, `\`, `?`, `#`, or `%` is refused.
 - The file, `.trell/resources/public`, and every directory on the way must be plain files and directories, not symbolic links or junctions; `publicUrl` throws for a link.
 - `publicUrl` checks that the file exists. It throws an `Error` starting with `context.publicUrl:` when the path breaks a rule, when the file is missing, or when the work order has no prefix, and a `TypeError` when the path is not a string.
-- `trell run` and `trell run-file` send no prefix, so `publicUrl` throws there. Catch the error if a handler should still run locally.
+- `trell run cron`, `request`, and `upload` and `trell run-file` send no prefix, so `publicUrl` throws there. Catch the error if a handler should still run locally. `trell dev` and `trell run app` send the prefix where `trell dev` serves the files.
 - The host decides whether to serve the files and which file types and sizes it accepts. Anyone with a URL can fetch the file, so put nothing secret there.
+
+## Apps
+
+A worker can serve small web apps: HTML pages with forms that a host shows to a signed-in person. The host calls `handleAppRequest` for each page view and form post; one worker can hold several apps, told apart by `context.request.app`. The handler gets `context.request` (`method`, `path`, `query`, `form`, `app`, `view.id`) and `context.viewer`, and returns `{ status, html }` or `{ redirect: path }`:
+
+```js
+async function handleAppRequest(context) {
+    const { request } = context;
+    if (request.method === 'POST') {
+        // save request.form.title, then show the page again without re-posting on reload
+        return { redirect: '' };
+    }
+    return { status: 200, html: `<h1 class="app-heading">Hello from ${escapeHtml(request.app)}</h1>` };
+}
+```
+
+- The host sanitizes `html`: no scripts, styles, `style` attributes, links, or form `action`s, and only the platform's `app-*` classes. Escape every value you put into the HTML with your own helper; the runtime has none.
+- An `<img>` survives only when its `src` is exactly what `context.publicUrl(path)` returns for a PNG, JPEG, GIF, WebP, AVIF, ICO, or SVG file of at most 2 MB in `.trell/resources/public`.
+- Develop with `trell init --app`, `trell dev` (serves every app at `http://localhost:7070/apps/<name>/` and logs what the sanitizer removed), and `trell run app --app <name> [--method POST --form k=v]`, which prints the sanitized HTML.
+
+Read `references/apps.md` for the full contract, the allowed elements, attributes, and classes, and `.trell/dev.toml`, before you write an app.
 
 ## Time limits
 
