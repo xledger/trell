@@ -61,6 +61,15 @@ If a handler throws, or its promise rejects, the result code is `UserException`.
 | `UnauthorizedDatabaseAccess` | The worker opened a `shared/...` database that the work order did not grant. |
 | `InvalidPath` | The entry file name breaks Trell's path rules (see "Modules and files"). |
 
+## What the host decides
+
+Trell runs one handler and returns its result. The program that sends the work order, the host, decides everything around that. Write workers with these facts in mind:
+
+- **One code directory can serve many workers.** A work order names the code directory and the worker separately. A host can run the same code for several workers, and each worker gets its own databases, `env`, and `data`. Do not hard-code settings that differ between workers; read them from `context.env` or `data`. Do not assume a database already holds another worker's rows.
+- **The host adds its own keys to `data`.** Because `data` is spread onto `context`, a host passes its own inputs this way, such as details about the trigger or the caller. Which keys exist, and what they mean, is up to the host; read its documentation. The table above lists only what Trell itself adds.
+- **The host decides what a result means.** Trell hands back the JSON string and the result code. Whether `onRequest`'s return value becomes an HTTP response, and in what shape, is up to the host. A host may also count failures: repeated `UserException` or `Timeout` results can lead it to stop sending work for that trigger, so fail only when the work really failed.
+- **The host chooses the time limits per handler** (see "Time limits").
+
 ## Develop and test locally
 
 Install the CLI with `dotnet tool install --global Trell`. Then, in an empty directory:
@@ -145,6 +154,8 @@ Three facts cause most SQLite bugs in workers:
 
 Database names may contain only lowercase letters, digits, and `_`. Each database is capped in size (1024 pages, 4 MiB at the default page size, unless the host configures otherwise), and writes fail with a "database or disk is full" error past the cap. `ATTACH` is refused, and only an allowlist of `PRAGMA`s runs (`cache_size`, for one, is refused).
 
+The databases are not private to the worker code. Through Trell's API, the host can query a worker's databases, for example to show their contents to the worker's owner, and can delete the worker together with its databases. Do not treat them as a place to hide secrets from the host.
+
 A worker can also open shared databases named `shared/<name>`, which belong to the user rather than the worker. The work order must list each one; `trell run` grants every `data/shared/*.db` file. Transactions, `queryOne`, and the full API are in `references/runtime-api.md`.
 
 ## Public files
@@ -191,6 +202,8 @@ The host sets three limits, and a work order can only shorten them:
 - **Startup**: how long importing `worker.js` and its imports may take. Keep top-level code cheap; do work inside handlers.
 - **Execution**: how long the handler may run.
 - **Grace period**: extra time after both limits before Trell gives up on the execution entirely.
+
+Hosts usually set different limits for different handlers. Handlers that answer a waiting caller, such as `onRequest` and `handleAppRequest`, often get only a few seconds, while scheduled work such as `onCronTrigger` may get minutes. Keep request and app handlers short, and move slow work to a scheduled handler that records its progress in SQLite. The limits `trell run` uses come from `Trell.toml`, not from any host, so a handler that finishes locally can still time out on a host.
 
 When a limit passes, Trell interrupts the script, even a synchronous `while (true) {}` or a pending `fetch`, and the result code is `Timeout`. After that, `console` and `sqlite` calls throw instead of running.
 
