@@ -15,7 +15,13 @@ using Trell.Engine.Utility.IO;
 
 namespace Trell.CliCommands;
 
-public class InitCommandSettings : CommandSettings { }
+public class InitCommandSettings : CommandSettings {
+    [
+        CommandOption("--app"),
+        Description("Also scaffold an app: handleAppRequest, .trell/dev.toml, and a sample image")
+    ]
+    public bool App { get; set; }
+}
 
 class InitCommand : AsyncCommand<InitCommandSettings> {
     public override async Task<int> ExecuteAsync(
@@ -37,7 +43,11 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
         var envFilePath = Path.GetFullPath(".env", currentDir);
         var envAlreadyExists = File.Exists(envFilePath);
 
-        if (configAlreadyExists || workerAlreadyExists || gitignoreAlreadyExists || envAlreadyExists) {
+        var devConfigFilePath = Path.GetFullPath(Apps.DevConfig.FilePath, currentDir);
+        var logoFilePath = Path.GetFullPath(".trell/resources/public/logo.svg", currentDir);
+        var appFilesExist = settings.App && (File.Exists(devConfigFilePath) || File.Exists(logoFilePath));
+
+        if (configAlreadyExists || workerAlreadyExists || gitignoreAlreadyExists || envAlreadyExists || appFilesExist) {
             var shouldClobber = AnsiConsole.Prompt(
                 new TextPrompt<bool>(
                     "Existing Trell files found. Continuing will overwrite the existing files. Are you sure you want to continue?"
@@ -87,32 +97,18 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
             AnsiConsole.WriteLine($"Created {dataDir}");
         }
 
-        await File.WriteAllTextAsync(
-            workerFilePath,
-            """
-            async function onCronTrigger(context) {
-                console.log("running cron trigger handler")
-            }
-
-            async function onRequest(context) {
-                console.log("running request handler")
-            }
-
-            async function onUpload(context) {
-                console.log("running upload handler")
-            }
-
-            export default {
-                onCronTrigger,
-                onRequest,
-                onUpload,
-            }
-
-            """
-        );
+        await File.WriteAllTextAsync(workerFilePath, settings.App ? AppWorkerJs : WorkerJs);
         AnsiConsole.WriteLine(
             workerAlreadyExists ? $"Overwrote {workerFilePath}" : $"Created {workerFilePath}"
         );
+
+        if (settings.App) {
+            Directory.CreateDirectory(Path.GetDirectoryName(logoFilePath)!);
+            await File.WriteAllTextAsync(devConfigFilePath, DevToml);
+            AnsiConsole.WriteLine($"Wrote {devConfigFilePath}");
+            await File.WriteAllTextAsync(logoFilePath, LogoSvg);
+            AnsiConsole.WriteLine($"Wrote {logoFilePath}");
+        }
 
         await File.WriteAllTextAsync(
             gitignoreFilePath,
@@ -146,6 +142,113 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
                 trell run upload example.csv
                 trell run request payload.json
             """);
+        if (settings.App) {
+            AnsiConsole.WriteLine("""
+                Serve the hello app at http://localhost:7070/apps/hello/ with:
+                    trell dev
+                or print its HTML once with:
+                    trell run app --app hello
+                """);
+        }
         return 0;
     }
+
+    internal const string WorkerJs = """
+        async function onCronTrigger(context) {
+            console.log("running cron trigger handler")
+        }
+
+        async function onRequest(context) {
+            console.log("running request handler")
+        }
+
+        async function onUpload(context) {
+            console.log("running upload handler")
+        }
+
+        export default {
+            onCronTrigger,
+            onRequest,
+            onUpload,
+        }
+
+        """;
+
+    // A starter app: a form that greets the name it is sent, and the sample image.
+    internal const string AppWorkerJs = """
+        async function onCronTrigger(context) {
+            console.log("running cron trigger handler")
+        }
+
+        async function onRequest(context) {
+            console.log("running request handler")
+        }
+
+        async function onUpload(context) {
+            console.log("running upload handler")
+        }
+
+        function escapeHtml(text) {
+            return String(text).replace(/[&<>"']/g, (c) => ({
+                "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+            })[c]);
+        }
+
+        // Returns { status, html } or { redirect }. The host removes from the HTML anything
+        // its policy does not allow: scripts, styles, links, and classes other than app-*.
+        async function handleAppRequest(context) {
+            const { request } = context;
+            const name = request.method === "POST" ? (request.form.name ?? "").trim() : "";
+            const greeting = name
+                ? `<p class="app-text">Hello, ${escapeHtml(name)}!</p>`
+                : `<p class="app-text-muted">Type your name below.</p>`;
+            return {
+                status: 200,
+                html: `
+                    <div class="app-card app-stack">
+                        <img src="${context.publicUrl("logo.svg")}" alt="Logo" width="48" height="48">
+                        <h1 class="app-heading">Hello from ${escapeHtml(request.app)}</h1>
+                        ${greeting}
+                        <form method="post" class="app-stack">
+                            <label class="app-label" for="name">Your name</label>
+                            <input class="app-input" id="name" name="name" type="text">
+                            <button class="app-button app-button-primary" type="submit">Say hello</button>
+                        </form>
+                    </div>`,
+            };
+        }
+
+        export default {
+            onCronTrigger,
+            onRequest,
+            onUpload,
+            handleAppRequest,
+        }
+
+        """;
+
+    internal const string DevToml = """
+        # Settings for trell dev and trell run app.
+        # port = 7070
+
+        # One table per app. trell dev lists them on its index page; any other
+        # app name in the URL works too.
+        [apps.hello]
+        # When true, context.viewer carries the ids below. When false, it is
+        # only { kind: "user" }.
+        viewer_identity = false
+        user_id = 1
+        owner_id = 1
+        owner_team_id = 1
+        user_title = "Local user"
+
+        """;
+
+    internal const string LogoSvg = """
+        <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48">
+          <rect width="48" height="48" rx="8" fill="#1d4ed8"/>
+          <path d="M12 14h24v5h-9.5v17h-5V19H12z" fill="#fff"/>
+        </svg>
+
+        """;
 }
