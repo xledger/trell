@@ -24,6 +24,10 @@ public class DevServerTest : IAsyncLifetime {
                 if (r.path === 'same') return { redirect: '' };
                 if (r.path === 'bad') return { html: 'no status' };
                 if (r.path === 'boom') throw new Error('boom');
+                if (r.path === 'huge') {
+                    const huge = context.publicUrl('logo.png').replace('logo.png', 'huge.png');
+                    return { status: 200, html: `<p>x<img src="${huge}" alt="huge"></p>` };
+                }
                 const seen = JSON.stringify({ request: r, viewer: context.viewer, env: context.env });
                 return {
                     status: r.path === 'missing' ? 404 : 200,
@@ -34,6 +38,9 @@ public class DevServerTest : IAsyncLifetime {
             },
         };
         """;
+
+    const string Token = "0123456789abcdef";
+    const string Apps = "/apps/" + Token;
 
     readonly string dir = Directory.CreateTempSubdirectory("trell_dev_server_").FullName;
     readonly CancellationTokenSource stop = new();
@@ -68,7 +75,8 @@ public class DevServerTest : IAsyncLifetime {
             user_id = 42
             """);
 
-        server = new DevServer(new AppRunner(Config), dir).RunAsync(port, stop.Token);
+        server = new DevServer(new AppRunner(Config), dir, Token) { BodyReadTimeout = TimeSpan.FromMilliseconds(500) }
+            .RunAsync(port, stop.Token);
         client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) {
             BaseAddress = new Uri($"http://localhost:{port}/"),
         };
@@ -93,6 +101,26 @@ public class DevServerTest : IAsyncLifetime {
         Directory.Delete(dir, true);
     }
 
+    /// <summary>
+    /// Sends <paramref name="head"/> and <paramref name="body"/> over a plain socket and
+    /// returns the response's status, read without waiting for the body to be finished.
+    /// HttpClient would escape a bad escape such as %zz, and would not read the response until
+    /// it had sent the whole body.
+    /// </summary>
+    async Task<int> RawStatus(string head, string body = "") {
+        using var tcp = new TcpClient();
+        await tcp.ConnectAsync(IPAddress.Loopback, port);
+        var stream = tcp.GetStream();
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(head.Replace("\n", "\r\n") + "\r\n" + body));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var buffer = new byte[64];
+        var read = await stream.ReadAsync(buffer, timeout.Token);
+        var statusLine = Encoding.ASCII.GetString(buffer, 0, read);
+        return int.Parse(statusLine.Split(' ')[1]);
+    }
+
+    string RawGet(string target) => $"GET {target} HTTP/1.1\nHost: localhost:{port}\nConnection: close\n";
+
     static JsonElement Seen(string body) {
         var m = Regex.Match(body, "<div class=\"app-text\" id=\"seen\">(.*?)</div>");
         Assert.True(m.Success, body);
@@ -101,14 +129,14 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task GetRunsTheAppWithProductionHeaders() {
-        var response = await client.GetAsync("/apps/hello/sub?x=1&x=2");
+        var response = await client.GetAsync(Apps + "/hello/sub?x=1&x=2");
         var body = await response.Content.ReadAsStringAsync();
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
         var csp = response.Headers.GetValues("Content-Security-Policy").Single();
         Assert.StartsWith("sandbox allow-forms; default-src 'none'; script-src 'none';", csp);
         Assert.Contains($"img-src http://localhost:{port}/public/;", csp);
-        Assert.Contains($"form-action http://localhost:{port}/apps/hello/sub;", csp);
+        Assert.Contains($"form-action http://localhost:{port}{Apps}/hello/sub;", csp);
         Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
         Assert.Equal("text/html; charset=utf-8", response.Content.Headers.ContentType!.ToString());
 
@@ -120,7 +148,7 @@ public class DevServerTest : IAsyncLifetime {
         var request = seen.GetProperty("request");
         Assert.Equal("GET", request.GetProperty("method").GetString());
         Assert.Equal("sub", request.GetProperty("path").GetString());
-        Assert.Equal("2", request.GetProperty("query").GetProperty("x").GetString());
+        Assert.Equal("""["1","2"]""", request.GetProperty("query").GetProperty("x").GetRawText());
         Assert.Equal("hello", request.GetProperty("app").GetString());
         Assert.Equal(0, request.GetProperty("form").EnumerateObject().Count());
         Assert.Equal(42, seen.GetProperty("viewer").GetProperty("user_id").GetInt64());
@@ -130,8 +158,8 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task AppNotInDevTomlSeesNoIdentityAndKeepsItsViewId() {
-        var first = Seen(await client.GetStringAsync("/apps/other/"));
-        var second = Seen(await client.GetStringAsync("/apps/other"));
+        var first = Seen(await client.GetStringAsync(Apps + "/other"));
+        var second = Seen(await client.GetStringAsync(Apps + "/other/x"));
         Assert.Equal("""{"kind":"user"}""", first.GetProperty("viewer").GetRawText());
         Assert.Equal("", first.GetProperty("request").GetProperty("path").GetString());
         Assert.Equal(
@@ -143,7 +171,7 @@ public class DevServerTest : IAsyncLifetime {
     [Fact]
     public async Task PostSendsTheForm() {
         var response = await client.PostAsync(
-            "/apps/hello/",
+            Apps + "/hello",
             new FormUrlEncodedContent([new("name", "Ada Lovelace"), new("n", "1")])
         );
         var request = Seen(await response.Content.ReadAsStringAsync()).GetProperty("request");
@@ -153,17 +181,17 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task PostRefusesOtherFormatsAndOrigins() {
-        var json = await client.PostAsync("/apps/hello/", new StringContent("{}", Encoding.UTF8, "application/json"));
+        var json = await client.PostAsync(Apps + "/hello", new StringContent("{}", Encoding.UTF8, "application/json"));
         Assert.Equal(HttpStatusCode.UnsupportedMediaType, json.StatusCode);
 
-        var foreign = new HttpRequestMessage(HttpMethod.Post, "/apps/hello/") {
+        var foreign = new HttpRequestMessage(HttpMethod.Post, Apps + "/hello") {
             Content = new FormUrlEncodedContent([new("a", "b")]),
         };
         foreign.Headers.Add("Origin", "https://evil.example");
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(foreign)).StatusCode);
 
         var big = await client.PostAsync(
-            "/apps/hello/",
+            Apps + "/hello",
             new StringContent("a=" + new string('x', AppContract.MaxFormBodyBytes), Encoding.UTF8, "application/x-www-form-urlencoded")
         );
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, big.StatusCode);
@@ -171,33 +199,33 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task RedirectsStayUnderTheApp() {
-        var go = await client.GetAsync("/apps/hello/go");
+        var go = await client.GetAsync(Apps + "/hello/go");
         Assert.Equal(HttpStatusCode.SeeOther, go.StatusCode);
-        Assert.Equal("/apps/hello/done", go.Headers.Location!.ToString());
+        Assert.Equal(Apps + "/hello/done", go.Headers.Location!.ToString());
 
-        var same = await client.GetAsync("/apps/hello/same?q=1");
-        Assert.Equal("/apps/hello/same?q=1", same.Headers.Location!.ToString());
+        var same = await client.GetAsync(Apps + "/hello/same?q=1");
+        Assert.Equal(Apps + "/hello/same?q=1", same.Headers.Location!.ToString());
     }
 
     [Fact]
     public async Task FailuresShowAMessagePage() {
-        var bad = await client.GetAsync("/apps/hello/bad");
+        var bad = await client.GetAsync(Apps + "/hello/bad");
         Assert.Equal(HttpStatusCode.InternalServerError, bad.StatusCode);
         Assert.Contains("invalid response", await bad.Content.ReadAsStringAsync());
 
-        var boom = await client.GetAsync("/apps/hello/boom");
+        var boom = await client.GetAsync(Apps + "/hello/boom");
         Assert.Equal(HttpStatusCode.InternalServerError, boom.StatusCode);
         Assert.Contains("boom", await boom.Content.ReadAsStringAsync());
 
-        var missing = await client.GetAsync("/apps/hello/missing");
+        var missing = await client.GetAsync(Apps + "/hello/missing");
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
     }
 
     [Fact]
     public async Task RefusesOtherMethodsAndHosts() {
-        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.DeleteAsync("/apps/hello/")).StatusCode);
+        Assert.Equal(HttpStatusCode.MethodNotAllowed, (await client.DeleteAsync(Apps + "/hello")).StatusCode);
 
-        var rebound = new HttpRequestMessage(HttpMethod.Get, "/apps/hello/");
+        var rebound = new HttpRequestMessage(HttpMethod.Get, Apps + "/hello");
         rebound.Headers.Host = "evil.example";
         Assert.Equal(HttpStatusCode.Forbidden, (await client.SendAsync(rebound)).StatusCode);
     }
@@ -219,9 +247,186 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task IndexListsAppsFromDevToml() {
-        var index = await client.GetStringAsync("/");
-        Assert.Contains("href=\"/apps/hello/\"", index);
+        var index = await client.GetStringAsync(Apps + "/");
+        Assert.Equal(index, await client.GetStringAsync(Apps));
+        Assert.Contains($"href=\"{Apps}/hello\"", index);
         Assert.Contains("viewer identity on", index);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/apps/hello")]
+    [InlineData("/apps/hello/sub")]
+    [InlineData("/apps/0123456789abcdeF/hello")]
+    [InlineData("/apps/0123456789abcde/hello")]
+    [InlineData("/apps/0123456789abcdef0/hello")]
+    [InlineData("/apps/")]
+    public async Task RefusesRequestsWithoutTheToken(string url) {
+        var get = await client.GetAsync(url);
+        Assert.Equal(HttpStatusCode.NotFound, get.StatusCode);
+        var body = await get.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("seen", body);
+        Assert.DoesNotContain("hello", body);
+
+        var post = await client.PostAsync(url, new FormUrlEncodedContent([new("a", "b")]));
+        Assert.Equal(HttpStatusCode.NotFound, post.StatusCode);
+    }
+
+    [Fact]
+    public void TokenIsRandomForEachServer() {
+        var a = new DevServer(null!, dir).Token;
+        var b = new DevServer(null!, dir).Token;
+        Assert.Matches("^[0-9a-f]{48}$", a);
+        Assert.NotEqual(a, b);
+    }
+
+    [Fact]
+    public async Task PostFromTheSandboxedPageIsAllowed() {
+        var post = new HttpRequestMessage(HttpMethod.Post, Apps + "/hello") {
+            Content = new FormUrlEncodedContent([new("name", "Ada")]),
+        };
+        post.Headers.Add("Origin", "null");
+        var response = await client.SendAsync(post);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("Ada", Seen(await response.Content.ReadAsStringAsync()).GetProperty("request").GetProperty("form").GetProperty("name").GetString());
+    }
+
+    [Fact]
+    public async Task QueryKeepsRepeatedAndValuelessParametersAsTheHostDoes() {
+        var request = Seen(await client.GetStringAsync(Apps + "/hello?tag=a&tag=b+c&one=%C3%A9&flag")).GetProperty("request");
+        var query = request.GetProperty("query");
+        Assert.Equal("""["a","b c"]""", query.GetProperty("tag").GetRawText());
+        Assert.Equal("\u00e9", query.GetProperty("one").GetString());
+        Assert.Equal("flag", query.GetProperty("").GetString());
+
+        Assert.Equal(400, await RawStatus(RawGet(Apps + "/hello?a=%zz")));
+    }
+
+    [Theory]
+    [InlineData("/a/", "a/")]
+    [InlineData("/caf%C3%A9", "caf\u00e9")]
+    [InlineData("/a%20b", "a b")]
+    [InlineData("/a+b", "a b")]
+    [InlineData("/a%2Fb", "a/b")]
+    [InlineData("//x", "/x")]
+    public async Task SubPathIsDecodedAsTheHostDecodesIt(string suffix, string path) {
+        var response = await client.GetAsync(Apps + "/hello" + suffix);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(path, Seen(await response.Content.ReadAsStringAsync()).GetProperty("request").GetProperty("path").GetString());
+    }
+
+    [Fact]
+    public async Task SubPathsTheHostWouldNotServeAreRefused() {
+        // The host has no page at an app's root with a slash after it.
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(Apps + "/hello/")).StatusCode);
+        Assert.Equal(400, await RawStatus(RawGet(Apps + "/hello/a%zz")));
+        Assert.Equal(400, await RawStatus(RawGet(Apps + "/hello/a%00b")));
+    }
+
+    [Fact]
+    public async Task FormActionIsTheRawPathOrNone() {
+        var plain = await client.GetAsync(Apps + "/hello/caf%C3%A9");
+        Assert.Contains($"form-action http://localhost:{port}{Apps}/hello/caf%C3%A9;", plain.Headers.GetValues("Content-Security-Policy").Single());
+        var plus = await client.GetAsync(Apps + "/hello/a+b");
+        Assert.Contains("form-action 'none';", plus.Headers.GetValues("Content-Security-Policy").Single());
+    }
+
+    [Fact]
+    public async Task FormBodyIsDecodedAsTheHostDecodesIt() {
+        var bad = await client.PostAsync(Apps + "/hello", new StringContent("a=%zz&b=1", Encoding.UTF8, "application/x-www-form-urlencoded"));
+        var form = Seen(await bad.Content.ReadAsStringAsync()).GetProperty("request").GetProperty("form");
+        Assert.Equal("""{"b":"1"}""", form.GetRawText());
+
+        var notAForm = await client.PostAsync(Apps + "/hello", new StringContent("just text", Encoding.UTF8, "application/x-www-form-urlencoded"));
+        Assert.Equal(HttpStatusCode.BadRequest, notAForm.StatusCode);
+    }
+
+    [Fact]
+    public async Task OversizedChunkedBodyIsRefused() {
+        var bytes = Encoding.UTF8.GetBytes("a=" + new string('x', AppContract.MaxFormBodyBytes));
+        var content = new StreamContent(new MemoryStream(bytes));
+        content.Headers.ContentType = new("application/x-www-form-urlencoded");
+        var request = new HttpRequestMessage(HttpMethod.Post, Apps + "/hello") { Content = content };
+        request.Headers.TransferEncodingChunked = true;
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await client.SendAsync(request)).StatusCode);
+    }
+
+    [Fact]
+    public async Task SlowBodyTimesOut() {
+        // The body promises 100 bytes and sends 3.
+        var status = await RawStatus(
+            $"POST {Apps}/hello HTTP/1.1\nHost: localhost:{port}\n"
+                + "Content-Type: application/x-www-form-urlencoded\nContent-Length: 100\n",
+            "a=1"
+        );
+        Assert.Equal(408, status);
+    }
+
+    [Theory]
+    [InlineData("/public/..%5Cworker.js")]
+    [InlineData("/public/%2e%2e/worker.js")]
+    [InlineData("/public/logo.png%00")]
+    [InlineData("/public/..%2Fworker.js")]
+    [InlineData("/public/sub/..%5C..%5Cworker.js")]
+    public async Task PublicFilesCannotBeReachedThroughEscapes(string url) {
+        var response = await client.GetAsync(url);
+        Assert.True(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest, $"{url}: {response.StatusCode}");
+        Assert.DoesNotContain("handleAppRequest", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task ImageOverTheSizeLimitIsNotShown() {
+        var runner = new AppRunner(Config);
+        var prefix = $"http://localhost:{port}/public/";
+        var urls = runner.PublicFiles.ImageUrls(prefix);
+        Assert.Contains(prefix + "logo.png", urls);
+        Assert.DoesNotContain(prefix + "huge.png", urls);
+
+        var body = await client.GetStringAsync(Apps + "/hello/huge");
+        Assert.Contains("<p>x</p>", body);
+        Assert.DoesNotContain("huge.png", body);
+    }
+
+    [Fact]
+    public void ImageReachedThroughALinkIsNotShown() {
+        var publicDir = Path.Join(dir, ".trell", "resources", "public");
+        var outside = Directory.CreateTempSubdirectory("trell_dev_link_").FullName;
+        try {
+            File.WriteAllBytes(Path.Join(outside, "secret.png"), [1, 2, 3]);
+            try {
+                File.CreateSymbolicLink(Path.Join(publicDir, "linked.png"), Path.Join(outside, "secret.png"));
+                Directory.CreateSymbolicLink(Path.Join(publicDir, "linkdir"), outside);
+            } catch (Exception e) when (e is UnauthorizedAccessException or IOException) {
+                // Creating links needs a privilege this machine does not grant. Nothing to test.
+                return;
+            }
+            var urls = new AppRunner(Config).PublicFiles.ImageUrls("http://x/");
+            Assert.Contains("http://x/logo.png", urls);
+            Assert.DoesNotContain("http://x/linked.png", urls);
+            Assert.DoesNotContain("http://x/linkdir/secret.png", urls);
+        } finally {
+            Directory.Delete(outside, true);
+        }
+    }
+
+    [Fact]
+    public async Task RunAppExitsWithZeroOnARedirectAndPrintsNothing() {
+        var settings = new RunCommandSettings { HandlerFn = "app", App = "hello", AppPath = "go" };
+        Assert.True(settings.Validate().Successful);
+        var output = new StringWriter();
+        Assert.Equal(0, await RunCommand.RunAppAsync(settings, Config, [], dir, output));
+        Assert.Equal("", output.ToString());
+    }
+
+    [Fact]
+    public async Task RunAppPassesRepeatedQueryParametersAsAnArray() {
+        var settings = new RunCommandSettings { HandlerFn = "app", App = "hello", Query = ["t=1", "t=2", "u=3"] };
+        Assert.True(settings.Validate().Successful);
+        var output = new StringWriter();
+        Assert.Equal(0, await RunCommand.RunAppAsync(settings, Config, [], dir, output));
+        var query = Seen(output.ToString()).GetProperty("request").GetProperty("query");
+        Assert.Equal("""["1","2"]""", query.GetProperty("t").GetRawText());
+        Assert.Equal("3", query.GetProperty("u").GetString());
     }
 
     [Fact]

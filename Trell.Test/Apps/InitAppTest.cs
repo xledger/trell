@@ -37,7 +37,7 @@ public class InitAppTest : IDisposable {
     public async Task StarterAppGreetsAPostedNameAndKeepsItsImage() {
         var runner = new AppRunner(Config);
         var request = new AppContract.Request(
-            "POST", "", new Dictionary<string, string>(),
+            "POST", "", new Dictionary<string, List<string>>(),
             new Dictionary<string, string> { ["name"] = "<Ada>" }, "hello", "v1"
         );
         var reply = await runner.RunAsync(request, AppContract.Viewer.Anonymous, [], "http://localhost:7070/public/");

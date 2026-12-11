@@ -180,7 +180,7 @@ async function handleAppRequest(context) {
 
 - The host sanitizes `html`: no scripts, styles, `style` attributes, links, or form `action`s, and only the platform's `app-*` classes. Escape every value you put into the HTML with your own helper; the runtime has none.
 - An `<img>` survives only when its `src` is exactly what `context.publicUrl(path)` returns for a PNG, JPEG, GIF, WebP, AVIF, ICO, or SVG file of at most 2 MB in `.trell/resources/public`.
-- Develop with `trell init --app`, `trell dev` (serves every app at `http://localhost:7070/apps/<name>/` and logs what the sanitizer removed), and `trell run app --app <name> [--method POST --form k=v]`, which prints the sanitized HTML.
+- Develop with `trell init --app`, `trell dev` (prints an address with a per-run token, serves every app at `http://localhost:7070/apps/<token>/<name>`, and logs what the sanitizer removed), and `trell run app --app <name> [--method POST --form k=v]`, which prints the sanitized HTML.
 
 Read `references/apps.md` for the full contract, the allowed elements, attributes, and classes, and `.trell/dev.toml`, before you write an app.
 

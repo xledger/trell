@@ -55,7 +55,7 @@ public class AppContractTest {
 
     [Fact]
     public void ParsesFormLastValueWins() {
-        var form = AppContract.ParseForm("a=1&b=two+words&a=3&c=%C3%A6&d&=e");
+        var form = AppContract.ParseForm("a=1&b=two+words&a=3&c=%C3%A6&d&=e")!;
         Assert.Equal("3", form["a"]);
         Assert.Equal("two words", form["b"]);
         Assert.Equal("æ", form["c"]);
@@ -67,17 +67,95 @@ public class AppContractTest {
     public void FormKeepsTheFirstFieldsAndCutsLongValues() {
         var body = string.Join("&", Enumerable.Range(0, 150).Select(i => $"f{i}=x"))
             + "&f0=" + new string('y', AppContract.MaxFormFieldChars + 10);
-        var form = AppContract.ParseForm(body);
+        var form = AppContract.ParseForm(body)!;
         Assert.Equal(AppContract.MaxFormFields, form.Count);
         Assert.False(form.ContainsKey("f100"));
         Assert.Equal(AppContract.MaxFormFieldChars, form["f0"].Length);
     }
 
     [Fact]
+    public void FormDropsPairsWithBadEscapesAndSkipsEmptyOnes() {
+        var form = AppContract.ParseForm("a=%zz&b=1&&%zz=2&c=%&d=%e9&e=x%2")!;
+        Assert.Equal(["b", "d"], form.Keys.Order());
+        Assert.Equal("1", form["b"]);
+        Assert.Equal("\uFFFD", form["d"]);
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("%zz", true)]
+    [InlineData("x", false)]
+    [InlineData("+", false)]
+    [InlineData("hello%20world", false)]
+    public void BodyWithoutEqualsSignIsAnEmptyFormOrNotAForm(string body, bool emptyForm) {
+        var form = AppContract.ParseForm(body);
+        if (emptyForm) {
+            Assert.Empty(form!);
+        } else {
+            Assert.Null(form);
+        }
+    }
+
+    [Fact]
+    public void QueryCollectsRepeatedParametersInOrder() {
+        var query = AppContract.ParseQuery("a=1&b=two+words&a=2&c=%C3%A6&a=3&eq=x=y")!;
+        Assert.Equal(["1", "2", "3"], query["a"]);
+        Assert.Equal(["two words"], query["b"]);
+        Assert.Equal(["\u00e6"], query["c"]);
+        Assert.Equal(["x=y"], query["eq"]);
+    }
+
+    [Fact]
+    public void QueryPairWithoutEqualsSignIsAValueOfTheEmptyKey() {
+        var query = AppContract.ParseQuery("flag&a=1&&=x&b=")!;
+        Assert.Equal(["flag", "", "x"], query[""]);
+        Assert.Equal(["1"], query["a"]);
+        Assert.Equal([""], query["b"]);
+        Assert.Empty(AppContract.ParseQuery("")!);
+        Assert.Empty(AppContract.ParseQuery("  ")!);
+    }
+
+    [Theory]
+    [InlineData("a=%zz")]
+    [InlineData("%zz=1")]
+    [InlineData("a=%")]
+    [InlineData("a=%4")]
+    public void QueryWithABadEscapeIsRefused(string query) {
+        Assert.Null(AppContract.ParseQuery(query));
+    }
+
+    [Theory]
+    [InlineData("", true)]
+    [InlineData("a/", true)]
+    [InlineData("a b/caf\u00e9", true)]
+    [InlineData("/x", true)]
+    [InlineData("..", false)]
+    [InlineData("a/../b", false)]
+    [InlineData("a/./b", false)]
+    [InlineData("a\nb", false)]
+    public void SubPathRefusesDotSegmentsAndControlCharacters(string path, bool valid) {
+        Assert.Equal(valid, AppContract.IsValidSubPath(path));
+    }
+
+    [Fact]
+    public void WorkloadDataGivesARepeatedQueryParameterAsAnArray() {
+        var request = new AppContract.Request(
+            "GET", "",
+            new Dictionary<string, List<string>> { ["one"] = ["1"], ["many"] = ["1", "2"] },
+            new Dictionary<string, string>(),
+            "hello", "view-1"
+        );
+        using var doc = JsonDocument.Parse(AppContract.WorkloadData(request, AppContract.Viewer.Anonymous));
+        var query = doc.RootElement.GetProperty("request").GetProperty("query");
+        Assert.Equal("\"1\"", query.GetProperty("one").GetRawText());
+        Assert.Equal("[\"1\",\"2\"]", query.GetProperty("many").GetRawText());
+    }
+
+    [Fact]
     public void WorkloadDataHoldsRequestAndViewer() {
         var request = new AppContract.Request(
             "POST", "a/b",
-            new Dictionary<string, string> { ["q"] = "1" },
+            new Dictionary<string, List<string>> { ["q"] = ["1"] },
             new Dictionary<string, string> { ["name"] = "Ada" },
             "hello", "view-1"
         );

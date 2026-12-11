@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Serilog;
@@ -12,16 +15,27 @@ namespace Trell.Apps;
 
 /// <summary>
 /// The local web server behind <c>trell dev</c>. It serves each app at
-/// <c>/apps/&lt;name&gt;/...</c> the way a production host would: it runs
+/// <c>/apps/&lt;token&gt;/&lt;name&gt;</c> the way a production host would: it runs
 /// <c>handleAppRequest</c>, sanitizes the HTML, adds the platform stylesheet, and sends the
 /// same security headers. It also serves the worker's public images at <c>/public/...</c>.
 /// </summary>
-sealed class DevServer(AppRunner runner, string directory) {
+/// <remarks>
+/// The token is random for each run, and the server prints it at startup. Without it, any web
+/// page the developer visits could make the browser send requests here, and the handler would
+/// run with the real secrets in <c>.env</c>. Checking the Origin header cannot stop that:
+/// an app page is sandboxed, so its own form posts carry <c>Origin: null</c>, just as a post
+/// from a sandboxed frame on another site does.
+/// </remarks>
+sealed partial class DevServer(AppRunner runner, string directory, string? token = null) {
     // In production a view id lasts as long as one page view in the host. Here an app keeps
     // one view id until the server restarts.
     readonly ConcurrentDictionary<string, string> viewIds = new();
 
-    static readonly TimeSpan BodyReadTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>The secret part of every app URL, for this run of the server.</summary>
+    public string Token { get; } = token ?? Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(24));
+
+    /// <summary>How long a form post's body may take to arrive.</summary>
+    internal TimeSpan BodyReadTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public async Task RunAsync(int port, CancellationToken cancellationToken) {
         var builder = WebApplication.CreateSlimBuilder();
@@ -38,18 +52,68 @@ sealed class DevServer(AppRunner runner, string directory) {
             }
             await next(ctx);
         });
-        app.MapGet("/", Index);
-        app.Map("/apps/{app}", (HttpContext ctx, string app) => HandleApp(ctx, app, ""));
-        app.Map("/apps/{app}/{**path}", (HttpContext ctx, string app, string? path) => HandleApp(ctx, app, path ?? ""));
+        app.Map("/", ctx => WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started."));
+        app.Map("/apps/{**rest}", HandleApps);
         app.MapGet("/public/{**path}", (HttpContext ctx, string? path) => ServePublic(ctx, path ?? ""));
 
         await app.StartAsync(cancellationToken);
-        Log.Information("trell dev: serving apps at http://localhost:{Port}/ (Ctrl+C to stop)", port);
+        Log.Information("trell dev: open http://localhost:{Port}/apps/{Token}/ to see your apps (Ctrl+C to stop)", port, Token);
         await app.WaitForShutdownAsync(cancellationToken);
     }
 
     internal static bool IsLoopbackHost(string host) =>
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host is "127.0.0.1" or "[::1]";
+
+    [GeneratedRegex(@"\A/[A-Za-z0-9._~/%-]*\z")]
+    private static partial Regex FormActionPathRegex();
+
+    /// <summary>
+    /// Routes <c>/apps/&lt;token&gt;/</c> to the index, and <c>/apps/&lt;token&gt;/&lt;name&gt;</c>,
+    /// with an optional <c>/&lt;path&gt;</c>, to an app. Works on the raw request target, so the
+    /// path the handler sees is decoded exactly once, the way the host decodes it.
+    /// </summary>
+    async Task HandleApps(HttpContext ctx) {
+        var target = ctx.Features.Get<IHttpRequestFeature>()!.RawTarget;
+        var q = target.IndexOf('?');
+        var rawPath = q < 0 ? target : target[..q];
+        var rawQuery = q < 0 ? "" : target[(q + 1)..];
+        if (!rawPath.StartsWith("/apps/", StringComparison.Ordinal)) {
+            await WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started.");
+            return;
+        }
+        var rest = rawPath["/apps/".Length..];
+        var slash = rest.IndexOf('/');
+        var given = slash < 0 ? rest : rest[..slash];
+        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(Token))) {
+            await WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started.");
+            return;
+        }
+        var afterToken = slash < 0 ? "" : rest[(slash + 1)..];
+        if (afterToken == "") {
+            await Index(ctx);
+            return;
+        }
+        var nameEnd = afterToken.IndexOf('/');
+        var app = nameEnd < 0 ? afterToken : afterToken[..nameEnd];
+        if (!DevConfig.IsValidAppName(app)) {
+            await WriteMessage(ctx, 404, "This app is not available", "Check the app name in the URL.");
+            return;
+        }
+        var path = "";
+        if (nameEnd >= 0) {
+            var rawSubPath = afterToken[(nameEnd + 1)..];
+            if (rawSubPath == "") {
+                await WriteMessage(ctx, 404, "This app is not available",
+                    "An app's own address has no slash at the end.", $"Open /apps/{Token}/{app} instead.");
+                return;
+            }
+            if (!AppContract.TryDecode(rawSubPath, out path) || !AppContract.IsValidSubPath(path)) {
+                await WriteMessage(ctx, 400, "Request not understood", "Check the path in the URL.");
+                return;
+            }
+        }
+        await HandleApp(ctx, app, path, rawPath, rawQuery);
+    }
 
     async Task Index(HttpContext ctx) {
         DevConfig config;
@@ -60,34 +124,39 @@ sealed class DevServer(AppRunner runner, string directory) {
             return;
         }
         var items = config.Apps.Count == 0
-            ? $"<p class=\"app-text-muted\">No apps listed in {DevConfig.FilePath}. Open /apps/&lt;name&gt;/ for any app name.</p>"
+            ? $"<p class=\"app-text-muted\">No apps listed in {DevConfig.FilePath}. Open /apps/{Token}/&lt;name&gt; for any app name.</p>"
             : "<ul class=\"app-stack\">" + string.Join("", config.Apps.Select(a => {
                 var name = WebUtility.HtmlEncode(a.Name);
                 var identity = a.Viewer.Identity ? "viewer identity on" : "viewer identity off";
-                return $"<li><a href=\"/apps/{name}/\">{name}</a> <span class=\"app-text-muted\">({identity})</span></li>";
+                return $"<li><a href=\"/apps/{Token}/{name}\">{name}</a> <span class=\"app-text-muted\">({identity})</span></li>";
             })) + "</ul>";
         ctx.Response.Headers.ContentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+        ctx.Response.Headers["Referrer-Policy"] = "no-referrer";
         ctx.Response.ContentType = "text/html; charset=utf-8";
         await ctx.Response.WriteAsync(AppPage.Page(
             "<main class=\"app-card\"><h1 class=\"app-heading\">Apps</h1>" + items + "</main>"
         ));
     }
 
-    async Task HandleApp(HttpContext ctx, string app, string path) {
+    async Task HandleApp(HttpContext ctx, string app, string path, string rawPath, string rawQuery) {
         var method = ctx.Request.Method;
         if (method is not ("GET" or "POST")) {
             ctx.Response.Headers.Allow = "GET, POST";
             await WriteMessage(ctx, 405, "Method not allowed", "Reload the page to continue.");
             return;
         }
-        if (!DevConfig.IsValidAppName(app) || AppContract.SafeRedirectPath(path) is null) {
-            await WriteMessage(ctx, 404, "This app is not available", "Check the app name and path in the URL.");
+        var query = AppContract.ParseQuery(rawQuery);
+        if (query is null) {
+            await WriteMessage(ctx, 400, "Request not understood", "Check the query string in the URL.");
             return;
         }
 
         var origin = $"{ctx.Request.Scheme}://{ctx.Request.Host}";
         var form = new Dictionary<string, string>();
         if (method == "POST") {
+            // The app page's own posts carry Origin: null, because the page is sandboxed. A
+            // client that is not a browser may send no Origin at all. The token is what keeps
+            // other sites out; this only refuses posts that say they come from one.
             var origins = ctx.Request.Headers.Origin;
             if (origins.Count > 0 && origins[0] != "null" && origins[0] != origin) {
                 await WriteMessage(ctx, 403, "Request not allowed", "Reload the page and try again.");
@@ -98,6 +167,9 @@ sealed class DevServer(AppRunner runner, string directory) {
                 case 200:
                     form = parsed!;
                     break;
+                case 400:
+                    await WriteMessage(ctx, 400, "Request not understood", "Reload the page and try again.");
+                    return;
                 case 415:
                     await WriteMessage(ctx, 415, "Unsupported request", "That format is not supported. Reload the page and try again.");
                     return;
@@ -123,7 +195,7 @@ sealed class DevServer(AppRunner runner, string directory) {
         var request = new AppContract.Request(
             method,
             path,
-            ctx.Request.Query.ToDictionary(q => q.Key, q => q.Value.LastOrDefault() ?? ""),
+            query,
             form,
             app,
             viewIds.GetOrAdd(app, _ => Guid.NewGuid().ToString())
@@ -131,7 +203,9 @@ sealed class DevServer(AppRunner runner, string directory) {
         var publicUrl = origin + "/public/";
         var reply = await runner.RunAsync(request, config.ViewerFor(app), env, publicUrl);
 
-        var formAction = origin + ctx.Request.Path.ToUriComponent();
+        // As in production: a form may post only to the page's own URL, and only when that URL
+        // is plain enough to write into the policy.
+        var formAction = FormActionPathRegex().IsMatch(rawPath) ? origin + rawPath : "'none'";
         SetHeaders(ctx, AppPage.Headers(publicUrl, formAction));
         ctx.Response.StatusCode = reply.Status;
         switch (reply) {
@@ -143,8 +217,8 @@ sealed class DevServer(AppRunner runner, string directory) {
                 break;
             case AppRunner.Redirect redirect:
                 ctx.Response.Headers.Location = redirect.Path == ""
-                    ? ctx.Request.Path.ToUriComponent() + ctx.Request.QueryString
-                    : $"/apps/{app}/{redirect.Path}";
+                    ? rawPath + (rawQuery == "" ? "" : "?" + rawQuery)
+                    : $"/apps/{Token}/{app}/{redirect.Path}";
                 break;
             case AppRunner.Failure failure:
                 Log.Warning("App {App}: {Title}. {Detail}", app, failure.Title, failure.Detail);
@@ -155,9 +229,10 @@ sealed class DevServer(AppRunner runner, string directory) {
 
     /// <summary>
     /// 200 and the form, or the status that says why the body cannot be read: 415 for a body
-    /// that is not URL-encoded, 413 for one that is too large, 408 for one that is too slow.
+    /// that is not URL-encoded, 413 for one that is too large, 408 for one that is too slow,
+    /// 400 for one that is not a form.
     /// </summary>
-    static async Task<(int, Dictionary<string, string>?)> ReadForm(HttpRequest request) {
+    async Task<(int, Dictionary<string, string>?)> ReadForm(HttpRequest request) {
         var contentType = request.ContentType?.Split(';')[0].Trim().ToLowerInvariant();
         if (contentType != "application/x-www-form-urlencoded") {
             return (415, null);
@@ -180,7 +255,8 @@ sealed class DevServer(AppRunner runner, string directory) {
         if (total > AppContract.MaxFormBodyBytes) {
             return (413, null);
         }
-        return (200, AppContract.ParseForm(Encoding.UTF8.GetString(buffer, 0, total)));
+        var form = AppContract.ParseForm(Encoding.UTF8.GetString(buffer, 0, total));
+        return form is null ? (400, null) : (200, form);
     }
 
     async Task ServePublic(HttpContext ctx, string path) {

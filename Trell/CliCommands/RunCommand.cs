@@ -39,7 +39,7 @@ public class RunCommandSettings : CommandSettings {
     [CommandOption("--path <path>"), Description("For app: the path under the app, such as orders/42")]
     public string? AppPath { get; set; }
 
-    [CommandOption("--query <key=value>"), Description("For app: adds a query parameter")]
+    [CommandOption("--query <key=value>"), Description("For app: adds a query parameter; repeat a key to give it several values")]
     public string[]? Query { get; set; }
 
     [CommandOption("--form <key=value>"), Description("For app: adds a form field to a POST")]
@@ -76,10 +76,8 @@ public class RunCommandSettings : CommandSettings {
         if (KeyValues(Form) is null || KeyValues(Query) is null) {
             return ValidationResult.Error("--form and --query take key=value");
         }
-        if (Apps.AppContract.SafeRedirectPath(AppPath ?? "") is null) {
-            return ValidationResult.Error(
-                "--path must be segments of letters, digits, '.', '_', '~', and '-' separated by '/'"
-            );
+        if (!Apps.AppContract.IsValidSubPath(AppPath ?? "")) {
+            return ValidationResult.Error("--path must not hold control characters or a '.' or '..' segment");
         }
         return ValidationResult.Success();
     }
@@ -311,7 +309,7 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         var request = new Apps.AppContract.Request(
             settings.Method ?? "GET",
             settings.AppPath ?? "",
-            RunCommandSettings.KeyValues(settings.Query)!,
+            QueryValues(settings.Query),
             RunCommandSettings.KeyValues(settings.Form)!,
             settings.App!,
             Guid.NewGuid().ToString()
@@ -338,6 +336,20 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
             default:
                 return 1;
         }
+    }
+
+    /// <summary>Each "key=value" split at its first '='; a repeated key collects its values in order.</summary>
+    static Dictionary<string, List<string>> QueryValues(string[]? pairs) {
+        var query = new Dictionary<string, List<string>>();
+        foreach (var pair in pairs ?? []) {
+            var eq = pair.IndexOf('=');
+            var key = pair[..eq];
+            if (!query.TryGetValue(key, out var values)) {
+                query[key] = values = [];
+            }
+            values.Add(pair[(eq + 1)..]);
+        }
+        return query;
     }
 
     internal static Dictionary<string, string> LoadEnv(string path) {

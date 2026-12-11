@@ -113,8 +113,8 @@ export default { handleAppRequest };
 ```ts
 context.request: {
     method: "GET" | "POST",
-    path: string,                    // the path below the app's URL, "" for its root
-    query: Record<string, string>,   // a repeated parameter keeps its last value
+    path: string,                    // the decoded path below the app's URL, "" for its root
+    query: Record<string, string | string[]>, // an array for a parameter given more than once
     form: Record<string, string>,    // only for a POST, from its URL-encoded body
     app: string,                     // the app's name
     view: { id: string },            // the same for every request within one page view
@@ -126,7 +126,11 @@ context.viewer:
 
 The viewer is always a signed-in person. The host passes the ids only for an app whose owner has asked for them: `user_id` is the person, `owner_id` is the account they are signed in as, and `owner_team_id` is the account that owns the app. `context.env` and `context.publicUrl` work as for every other handler.
 
-A form has at most 100 fields, and each value at most 8192 characters; the host drops the rest. The body of a POST may be at most 64 KiB and must be `application/x-www-form-urlencoded`.
+`path` is decoded: `%20` and `+` become spaces, and `%C3%A9` becomes `é`. It keeps a trailing `/`, so `orders/` and `orders` are different paths. The host refuses a path or query string with an escape it cannot decode, such as `%zz`.
+
+`query` holds each parameter once. A parameter given once has a string value; one given more than once, as in `?tag=a&tag=b`, has an array of its values in order. A parameter written without `=`, as in `?flag`, is not supported; write `?flag=1`.
+
+The body of a POST may be at most 64 KiB and must be `application/x-www-form-urlencoded`. In `form`, a repeated field keeps its last value. A field whose name or value holds an escape that cannot be decoded is dropped. A form keeps at most 100 fields, and each value at most 8192 characters; the host drops the rest, and does not promise which fields it keeps.
 
 ## What the handler returns
 
@@ -141,13 +145,15 @@ The host sanitizes the HTML against an allowlist and keeps only what the allowli
 
 An `<img>` keeps its `src` only when the `src` is exactly the URL `context.publicUrl(path)` returns for an image in `.trell/resources/public`. Apps may show PNG, JPEG (`.jpg` or `.jpeg`), GIF, WebP, AVIF, ICO, and SVG files of at most 2 MB. `<img>` may also have `alt`, `width`, `height`, and `class`.
 
-The policy, the platform stylesheet, and a corpus of test cases are in [`Trell/Apps/Policy`](Trell/Apps/Policy), in a format that any host can load. Its README describes the format.
+Write well-formed HTML. Keep table rows and cells inside a `<table>`, options inside a `<select>`, and list items inside a list: `trell dev` and a host can repair broken nesting in different ways, and `trell dev` removes a stray row, cell, or option with its content.
+
+The policy, the platform stylesheet, and a corpus of test cases are in [`Trell/Apps/Policy`](Trell/Apps/Policy), in a format that any host can load. Its README describes the format and the rules for everything the policy does not name.
 
 ## Developing apps locally
 
 `trell init --app` adds a starter app called `hello`: a `handleAppRequest` with a form, a `.trell/dev.toml`, and a sample image.
 
-`trell dev [--port n]` serves every app of the worker in the current directory on `http://localhost:7070/`, or the port that `.trell/dev.toml` or `--port` names. It serves an app at `/apps/<name>/`, and its sub-paths below that, for any name; the index page at `/` lists the apps in `.trell/dev.toml`. It runs `handleAppRequest` for each request the way a host would: it reads `.env` into `context.env`, decodes form posts, follows redirects, sanitizes the HTML, adds the platform stylesheet and the same headers, and serves `.trell/resources/public` at `/public/`. It logs every element and attribute that the sanitizer removed, and shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again for every request, so edits apply on reload. Each handler run may take 5 seconds to load and 10 seconds to run. In `trell dev`, `view.id` stays the same for an app until the server restarts.
+`trell dev [--port n]` serves every app of the worker in the current directory on `http://localhost:7070/`, or the port that `.trell/dev.toml` or `--port` names. At startup it prints an address such as `http://localhost:7070/apps/3f9c.../`, with a random token that changes on every run; every app URL needs it, so that other web pages open in the same browser cannot run the handler. That address is an index page that lists the apps in `.trell/dev.toml`. An app is at `/apps/<token>/<name>`, for any name, and its sub-paths are below that. It runs `handleAppRequest` for each request the way a host would: it reads `.env` into `context.env`, decodes form posts, follows redirects, sanitizes the HTML, adds the platform stylesheet and the same headers, and serves `.trell/resources/public` at `/public/`. It logs every element and attribute that the sanitizer removed, and shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again for every request, so edits apply on reload. Each handler run may take 5 seconds to load and 10 seconds to run. In `trell dev`, `view.id` stays the same for an app until the server restarts.
 
 `.trell/dev.toml` lists the apps and says, for each, whether its handler sees the viewer's ids:
 
@@ -165,7 +171,7 @@ user_title = "Local user"
 viewer_identity = false
 ```
 
-`trell run app --app <name>` runs `handleAppRequest` once and prints the sanitized HTML on stdout, with log lines on stderr. `--method POST`, `--form key=value` (repeatable), `--query key=value` (repeatable), and `--path a/b` fill in the request. The command exits with 0 when the handler returns a valid response, and with 1 otherwise.
+`trell run app --app <name>` runs `handleAppRequest` once and prints the sanitized HTML on stdout, with log lines on stderr. `--method POST`, `--form key=value` (repeatable), `--query key=value` (repeatable; repeat a key to give it several values), and `--path a/b` fill in the request. The command exits with 0 when the handler returns a valid response, including a redirect, which it logs and does not print, and with 1 otherwise.
 
 ```
 trell run app --app hello

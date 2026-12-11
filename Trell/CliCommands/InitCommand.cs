@@ -144,7 +144,8 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
             """);
         if (settings.App) {
             AnsiConsole.WriteLine("""
-                Serve the hello app at http://localhost:7070/apps/hello/ with:
+                Serve the hello app with the command below, then open the address it prints
+                and follow the link to hello:
                     trell dev
                 or print its HTML once with:
                     trell run app --app hello

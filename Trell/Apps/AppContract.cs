@@ -20,17 +20,21 @@ static partial class AppContract {
     /// <summary>The most bytes a form post's body may hold.</summary>
     public const int MaxFormBodyBytes = 64 * 1024;
 
-    /// <summary>A form keeps its first this many fields and drops the rest.</summary>
+    /// <summary>A form keeps this many fields and drops the rest.</summary>
     public const int MaxFormFields = 100;
 
     /// <summary>A form field's value is cut to this many characters.</summary>
     public const int MaxFormFieldChars = 8192;
 
-    /// <summary>One request to an app, as the handler sees it in <c>context.request</c>.</summary>
+    /// <summary>
+    /// One request to an app, as the handler sees it in <c>context.request</c>. A query
+    /// parameter given once has one value, and the handler sees a string. One given more than
+    /// once has them all, in order, and the handler sees an array.
+    /// </summary>
     public sealed record Request(
         string Method,
         string Path,
-        IReadOnlyDictionary<string, string> Query,
+        IReadOnlyDictionary<string, List<string>> Query,
         IReadOnlyDictionary<string, string> Form,
         string App,
         string ViewId
@@ -69,11 +73,17 @@ static partial class AppContract {
             }
             return o;
         }
+        var query = new JsonObject();
+        foreach (var (k, values) in request.Query) {
+            query[k] = values.Count == 1
+                ? JsonValue.Create(values[0])
+                : new JsonArray([.. values.Select(v => (JsonNode?)JsonValue.Create(v))]);
+        }
         var data = new JsonObject {
             ["request"] = new JsonObject {
                 ["method"] = request.Method,
                 ["path"] = request.Path,
-                ["query"] = Map(request.Query),
+                ["query"] = query,
                 ["form"] = Map(request.Form),
                 ["app"] = request.App,
                 ["view"] = new JsonObject { ["id"] = request.ViewId },
@@ -161,19 +171,75 @@ static partial class AppContract {
     }
 
     /// <summary>
-    /// Decodes an application/x-www-form-urlencoded body. A repeated field keeps its last
-    /// value, only the first <see cref="MaxFormFields"/> field names are kept, and each value is
-    /// cut to <see cref="MaxFormFieldChars"/> characters.
+    /// Whether a path under an app's URL is one the handler may be given: no control
+    /// characters, and no <c>.</c> or <c>..</c> segment.
     /// </summary>
-    public static Dictionary<string, string> ParseForm(string body) {
+    public static bool IsValidSubPath(string path) =>
+        !path.Any(char.IsControl) && !path.Split('/').Any(s => s is "." or "..");
+
+    /// <summary>
+    /// Decodes a query string, without its <c>?</c>, the way the host does. Pairs are split at
+    /// <c>&amp;</c>, and each at its first <c>=</c>. A pair without <c>=</c> becomes the value of
+    /// the key <c>""</c>, so <c>?flag</c> gives <c>{"": "flag"}</c>; an empty pair, as in
+    /// <c>a=1&amp;&amp;b=2</c>, gives <c>""</c> for that key. Returns null when an escape such as
+    /// <c>%zz</c> cannot be decoded.
+    /// </summary>
+    public static Dictionary<string, List<string>>? ParseQuery(string query) {
+        var result = new Dictionary<string, List<string>>();
+        if (string.IsNullOrWhiteSpace(query)) {
+            return result;
+        }
+        string? key = null;
+        var start = 0;
+        for (var i = 0; i <= query.Length; i++) {
+            if (i < query.Length && query[i] == '=' && key is null) {
+                if (!TryDecode(query[start..i], out key)) {
+                    return null;
+                }
+                start = i + 1;
+            } else if (i == query.Length || query[i] == '&') {
+                if (!TryDecode(query[start..i], out var value)) {
+                    return null;
+                }
+                var k = key ?? "";
+                if (!result.TryGetValue(k, out var values)) {
+                    result[k] = values = [];
+                }
+                values.Add(value);
+                key = null;
+                start = i + 1;
+            }
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Decodes an application/x-www-form-urlencoded body the way the host does, or returns null
+    /// when the host would answer 400:
+    /// <list type="bullet">
+    /// <item>Pairs are split at <c>&amp;</c>, skipping empty ones, and each at its first
+    /// <c>=</c>. A pair without <c>=</c> has the value <c>""</c>.</item>
+    /// <item>A pair whose name or value has an escape that cannot be decoded, such as
+    /// <c>%zz</c>, is dropped.</item>
+    /// <item>A repeated field keeps its last value.</item>
+    /// <item>Only <see cref="MaxFormFields"/> field names are kept. The host does not say which;
+    /// Trell keeps the first ones.</item>
+    /// <item>Each value is cut to <see cref="MaxFormFieldChars"/> characters.</item>
+    /// <item>A body with no <c>=</c> at all is not a form: the host answers 400, unless the body is
+    /// empty or cannot be decoded, which gives an empty form.</item>
+    /// </list>
+    /// </summary>
+    public static Dictionary<string, string>? ParseForm(string body) {
         var form = new Dictionary<string, string>();
-        foreach (var pair in body.Split('&')) {
-            if (pair.Length == 0) {
+        if (!body.Contains('=')) {
+            return !TryDecodeForm(body, out var whole) || whole == "" ? form : null;
+        }
+        foreach (var pair in body.Split('&', StringSplitOptions.RemoveEmptyEntries)) {
+            var eq = pair.IndexOf('=');
+            if (!TryDecodeForm(eq < 0 ? pair : pair[..eq], out var key)
+                || !TryDecodeForm(eq < 0 ? "" : pair[(eq + 1)..], out var value)) {
                 continue;
             }
-            var eq = pair.IndexOf('=');
-            var key = Decode(eq < 0 ? pair : pair[..eq]);
-            var value = eq < 0 ? "" : Decode(pair[(eq + 1)..]);
             if (value.Length > MaxFormFieldChars) {
                 value = value[..MaxFormFieldChars];
             }
@@ -184,5 +250,42 @@ static partial class AppContract {
         return form;
     }
 
-    static string Decode(string s) => Uri.UnescapeDataString(s.Replace('+', ' '));
+    static bool TryDecodeForm(string s, out string decoded) {
+        if (!s.Contains('+') && !s.Contains('%')) {
+            decoded = s;
+            return true;
+        }
+        return TryDecode(s, out decoded);
+    }
+
+    /// <summary>
+    /// Decodes <c>+</c> as a space and each run of <c>%XX</c> escapes as UTF-8 bytes. Bytes that
+    /// are not valid UTF-8 become U+FFFD. Fails on a <c>%</c> not followed by two hex digits.
+    /// </summary>
+    public static bool TryDecode(string s, out string decoded) {
+        decoded = s;
+        if (!s.Contains('+') && !s.Contains('%')) {
+            return true;
+        }
+        var sb = new StringBuilder(s.Length);
+        var bytes = new List<byte>();
+        for (var i = 0; i < s.Length;) {
+            if (s[i] == '%') {
+                bytes.Clear();
+                while (i < s.Length && s[i] == '%') {
+                    if (i + 2 >= s.Length || !char.IsAsciiHexDigit(s[i + 1]) || !char.IsAsciiHexDigit(s[i + 2])) {
+                        return false;
+                    }
+                    bytes.Add(Convert.ToByte(s.Substring(i + 1, 2), 16));
+                    i += 3;
+                }
+                sb.Append(Encoding.UTF8.GetString([.. bytes]));
+            } else {
+                sb.Append(s[i] == '+' ? ' ' : s[i]);
+                i++;
+            }
+        }
+        decoded = sb.ToString();
+        return true;
+    }
 }
