@@ -15,7 +15,13 @@ public class AppHtmlCorpusTest {
     static readonly string CorpusPath = Path.Combine(AppContext.BaseDirectory, "AppPolicy", "app-html-corpus.json");
     static readonly string PolicyPath = Path.Combine(AppContext.BaseDirectory, "AppPolicy", "app-html-policy.json");
 
-    sealed record Corpus(string Prefix, HashSet<string> Urls, List<(string Name, string Input, string Expected)> Cases);
+    /// <summary>
+    /// One case. <c>TrellOutput</c> is set where Trell knowingly differs from the reference
+    /// implementation, which produced <c>Expected</c>.
+    /// </summary>
+    sealed record Case(string Name, string Input, string Expected, string? TrellOutput, string? Divergence);
+
+    sealed record Corpus(string Prefix, HashSet<string> Urls, List<Case> Cases);
 
     static readonly Lazy<Corpus> corpus = new(() => {
         using var doc = JsonDocument.Parse(File.ReadAllText(CorpusPath));
@@ -25,10 +31,12 @@ public class AppHtmlCorpusTest {
         var prefix = resources.GetProperty("prefix").GetString()!;
         var urls = resources.GetProperty("files").EnumerateArray().Select(f => prefix + f.GetString()).ToHashSet();
         var cases = root.GetProperty("cases").EnumerateArray()
-            .Select(c => (
+            .Select(c => new Case(
                 c.GetProperty("name").GetString()!,
                 c.GetProperty("input").GetString()!,
-                c.GetProperty("expected").GetString()!
+                c.GetProperty("expected").GetString()!,
+                c.TryGetProperty("trellOutput", out var t) ? t.GetString() : null,
+                c.TryGetProperty("divergence", out var d) ? d.GetString() : null
             ))
             .ToList();
         return new(prefix, urls, cases);
@@ -61,12 +69,71 @@ public class AppHtmlCorpusTest {
         );
     }
 
+    [Fact]
+    public void EveryDivergenceHasAReasonAndReallyDiffers() {
+        foreach (var c in corpus.Value.Cases.Where(c => c.TrellOutput is not null || c.Divergence is not null)) {
+            Assert.False(string.IsNullOrWhiteSpace(c.Divergence), c.Name);
+            Assert.NotNull(c.TrellOutput);
+            Assert.NotEqual(Normalize(c.Expected), Normalize(c.TrellOutput));
+        }
+    }
+
     [Theory]
     [MemberData(nameof(CaseNames))]
     public void CaseSanitizesToExpectedTree(string name) {
         var c = corpus.Value.Cases.Single(x => x.Name == name);
         var actual = sanitizer.Sanitize(c.Input, corpus.Value.Urls.Contains).Html;
-        Assert.Equal(Normalize(c.Expected), Normalize(actual));
+        Assert.Equal(Normalize(c.TrellOutput ?? c.Expected), Normalize(actual));
+    }
+
+    [Theory]
+    [MemberData(nameof(CaseNames))]
+    public void DivergenceKeepsNothingTheReferenceRemoves(string name) {
+        var c = corpus.Value.Cases.Single(x => x.Name == name);
+        if (c.TrellOutput is null) {
+            return;
+        }
+        var (referenceElements, referenceText) = Shape(c.Expected);
+        var (trellElements, trellText) = Shape(c.TrellOutput);
+        foreach (var (element, attributes) in trellElements) {
+            Assert.True(
+                referenceElements.Any(r => r.Name == element && attributes.IsSubsetOf(r.Attributes)),
+                $"<{element}> with {string.Join(" ", attributes)} is not in the reference output"
+            );
+        }
+        Assert.True(IsSubsequence(trellText, referenceText), $"text \"{trellText}\" is not within \"{referenceText}\"");
+    }
+
+    /// <summary>
+    /// Every element in the HTML with its attributes, and all its text without whitespace.
+    /// </summary>
+    static (List<(string Name, HashSet<string> Attributes)>, string) Shape(string html) {
+        var parser = new HtmlParser();
+        var document = parser.ParseDocument("<!doctype html><body></body>");
+        var elements = new List<(string, HashSet<string>)>();
+        var text = new StringBuilder();
+        void Walk(IEnumerable<INode> nodes) {
+            foreach (var node in nodes) {
+                if (node is IText t) {
+                    text.Append(t.Data.Where(ch => !char.IsWhiteSpace(ch)).ToArray());
+                } else if (node is IElement e) {
+                    elements.Add((e.LocalName, e.Attributes.Select(a => a.Name + "=" + a.Value).ToHashSet()));
+                    Walk(e.ChildNodes);
+                }
+            }
+        }
+        Walk(parser.ParseFragment(html, document.Body!));
+        return (elements, text.ToString());
+    }
+
+    static bool IsSubsequence(string part, string whole) {
+        var i = 0;
+        foreach (var ch in whole) {
+            if (i < part.Length && part[i] == ch) {
+                i++;
+            }
+        }
+        return i == part.Length;
     }
 
     [Theory]

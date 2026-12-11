@@ -8,10 +8,6 @@
     "form", "fieldset", "legend", "label", "button", "input", "select", "option", "optgroup", "textarea",
     "img"
   ],
-  "dropWithContent": [
-    "script", "style", "noscript", "template", "iframe", "frame", "frameset", "object", "embed",
-    "noembed", "noframes", "xmp", "plaintext", "title", "svg", "math"
-  ],
   "removeWithoutAttributes": ["span", "input"],
   "requiredAttributes": {
     "img": ["src"]
@@ -78,7 +74,7 @@
     {
       "names": ["required", "disabled", "readonly", "multiple", "checked", "selected"],
       "elements": ["input", "select", "option", "textarea", "fieldset", "button"],
-      "boolean": true
+      "any": true
     },
     {
       "names": ["maxlength", "min", "max", "step", "rows", "cols", "size"],

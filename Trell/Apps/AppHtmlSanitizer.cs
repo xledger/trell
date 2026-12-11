@@ -1,25 +1,29 @@
+using System.Collections.Frozen;
 using AngleSharp.Dom;
+using AngleSharp.Html;
 using AngleSharp.Html.Parser;
+using AngleSharp.Html.Parser.Tokens;
+using AngleSharp.Text;
 
 namespace Trell.Apps;
 
 /// <summary>
 /// Removes from an app's HTML everything that <see cref="AppHtmlPolicy"/> does not allow.
+/// Policy/README.md says what the result must be; the corpus next to it holds examples.
 /// </summary>
 /// <remarks>
-/// AngleSharp parses the HTML with the HTML5 parsing algorithm, as a browser parses the inside
-/// of &lt;body&gt;, so malformed markup ends up as the same tree a browser would build. The
-/// sanitizer then walks that tree:
-/// <list type="bullet">
-/// <item>Comments go.</item>
-/// <item>An element in <c>dropWithContent</c> goes with everything inside it.</item>
-/// <item>Any other element that is not allowed goes, but its children stay in its place.</item>
-/// <item>An attribute stays only when a rule covers it on its element and accepts its value.</item>
-/// <item>An element that lacks a required attribute, or one in <c>removeWithoutAttributes</c>
-/// that has no attributes left, goes, but its children stay.</item>
+/// The sanitizer works in three steps:
+/// <list type="number">
+/// <item>It reads the HTML as a stream of tags and text and keeps only the allowed tags, with
+/// only their allowed attributes. Text survives unless the README's text rules remove it.
+/// Comments and doctypes go.</item>
+/// <item>It parses what is left with the HTML5 tree builder, which closes and nests the tags the
+/// way a browser would, and writes the tree out again. Misnested tags can give HTML that parses
+/// into a different tree, so it repeats this until the output parses into itself.</item>
+/// <item>It checks that every element and attribute in the result is allowed. If that check
+/// fails, or the output never settles, it returns nothing rather than something it cannot
+/// vouch for.</item>
 /// </list>
-/// The result is serialized, parsed, and sanitized once more, so that a tree that would parse
-/// differently once serialized cannot carry anything past the first pass.
 /// </remarks>
 sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// <summary>Something the sanitizer removed, for the developer to read.</summary>
@@ -29,6 +33,70 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
 
     public sealed record Result(string Html, IReadOnlyList<Removal> Removals);
 
+    /// <summary>
+    /// Elements whose content is read as text up to their end tag, whatever it looks like.
+    /// This is what an HTML parser does for these names in HTML content, but here it applies
+    /// everywhere, including inside &lt;svg&gt; and &lt;math&gt;.
+    /// </summary>
+    static readonly FrozenDictionary<string, HtmlParseMode> TextContentModes = new Dictionary<string, HtmlParseMode> {
+        ["iframe"] = HtmlParseMode.Rawtext,
+        ["listing"] = HtmlParseMode.Rawtext,
+        ["xmp"] = HtmlParseMode.Rawtext,
+        ["script"] = HtmlParseMode.Rawtext,
+        ["style"] = HtmlParseMode.Rawtext,
+        ["textarea"] = HtmlParseMode.RCData,
+        ["title"] = HtmlParseMode.RCData,
+        ["plaintext"] = HtmlParseMode.Plaintext,
+    }.ToFrozenDictionary();
+
+    /// <summary>
+    /// Removed elements whose text is removed with them. Text in an allowed element inside one
+    /// of these stays.
+    /// </summary>
+    static readonly FrozenSet<string> TextRemovedWith = FrozenSet.ToFrozenSet([
+        "script", "style", "noscript", "nostyle", "noembed", "noframes",
+        "iframe", "object", "frame", "frameset", "title",
+    ]);
+
+    /// <summary>Elements that have no end tag, so they never hold text.</summary>
+    static readonly FrozenSet<string> VoidElements = FrozenSet.ToFrozenSet([
+        "area", "base", "br", "col", "command", "embed", "hr", "img", "input", "keygen",
+        "link", "meta", "param", "source", "track", "wbr", "basefont", "isindex",
+    ]);
+
+    /// <summary>
+    /// Elements in which text that is only whitespace is removed, because a browser would move
+    /// it out or ignore it.
+    /// </summary>
+    static readonly FrozenSet<string> NoWhitespaceIn = FrozenSet.ToFrozenSet([
+        "table", "thead", "tbody", "tfoot", "tr", "ul", "ol", "select", "optgroup",
+    ]);
+
+    /// <summary>Elements whose start tag closes an open &lt;p&gt;.</summary>
+    static readonly FrozenSet<string> ClosesParagraph = FrozenSet.ToFrozenSet([
+        "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div",
+        "dl", "dd", "dt", "fieldset", "figcaption", "figure", "footer", "form", "h1", "h2", "h3",
+        "h4", "h5", "h6", "header", "hgroup", "hr", "li", "listing", "main", "menu", "nav", "ol",
+        "p", "plaintext", "pre", "search", "section", "summary", "table", "ul", "xmp",
+    ]);
+
+    /// <summary>Elements that a &lt;p&gt; outside them cannot be closed from.</summary>
+    static readonly FrozenSet<string> ParagraphScopeEnds = FrozenSet.ToFrozenSet([
+        "table", "td", "th", "caption", "button",
+    ]);
+
+    static readonly FrozenSet<string> Headings = FrozenSet.ToFrozenSet(["h1", "h2", "h3", "h4", "h5", "h6"]);
+
+    /// <summary>Elements that belong only inside a table.</summary>
+    static readonly FrozenSet<string> TableParts = FrozenSet.ToFrozenSet([
+        "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
+    ]);
+
+    /// <summary>Table elements that hold rows or cells, not text.</summary>
+    static readonly FrozenSet<string> TableStructure = FrozenSet.ToFrozenSet([
+        "table", "thead", "tbody", "tfoot", "tr",
+    ]);
+
     static readonly char[] HtmlWhitespace = [' ', '\t', '\n', '\f', '\r'];
 
     /// <summary>
@@ -37,137 +105,438 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// </summary>
     public Result Sanitize(string html, Func<string, bool> isPublicResourceUrl) {
         var removals = new List<Removal>();
-        var once = Pass(html, isPublicResourceUrl, removals);
-        // The second pass normally removes nothing. Whatever it does remove is reported too.
-        var twice = Pass(once, isPublicResourceUrl, removals);
-        return new(twice, removals);
+        var current = Filter(html, isPublicResourceUrl, removals);
+        // Misnested tags can give a tree whose HTML parses into a different tree. Parsing the
+        // output again settles it, almost always in one more round.
+        IElement body = null!;
+        string? output = null;
+        for (var round = 0; round < 3 && output is null; round++) {
+            body = ParseBody(current);
+            RemoveWhitespaceText(body);
+            var next = body.InnerHtml;
+            if (next == current) {
+                output = next;
+            }
+            current = next;
+        }
+
+        var problem = output is null ? "the output changes each time it is parsed" : Check(body, isPublicResourceUrl);
+        if (problem is not null) {
+            removals.Add(new("the whole page", $"removed because the sanitizer could not vouch for its output: {problem}"));
+            return new("", removals);
+        }
+        return new(output!, removals);
     }
 
-    string Pass(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
+    /// <summary>One element that is open in the input, and the text rule outside it.</summary>
+    readonly record struct OpenElement(string Name, bool Kept, bool Orphan, bool SkipTextOutside, bool SuppressOutside);
+
+    /// <summary>Step 1: keeps the allowed tags and attributes, and the text the rules keep.</summary>
+    string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
+        var tokenizer = new HtmlTokenizer(new TextSource(html), HtmlEntityProvider.Resolver);
+        var output = new StringBuilder(html.Length);
+        var open = new List<OpenElement>();
+        var skipText = false;
+        // Inside a table part that is outside any table, where nothing is kept.
+        var suppress = false;
+        // Inside an element read as raw text, where the text starts in the source, or -1.
+        var inRawText = false;
+        var rawTextFrom = -1;
+        var decodeRawText = false;
+
+        // Returns whether the text was kept.
+        bool Text(string data) {
+            if (!skipText && !suppress && !InTableStructure(open)) {
+                AppendText(output, data);
+                return true;
+            }
+            if (data.AsSpan().IndexOfAnyExcept(HtmlWhitespace) >= 0) {
+                var where = open.Count > 0 ? $"text inside <{open[^1].Name}>" : "text";
+                if (removals.Count == 0 || removals[^1].What != where) {
+                    removals.Add(new(where, skipText || suppress
+                        ? "removed with the element around it"
+                        : "text directly inside a table, outside any cell, is removed"));
+                }
+            }
+            return false;
+        }
+
+        void EndRawText(int at) {
+            if (inRawText && rawTextFrom >= 0) {
+                // From the source, because the tokenizer changes the case of tag names in it.
+                var raw = html[rawTextFrom..at].Replace("\r\n", "\n").Replace('\r', '\n');
+                Text(decodeRawText ? DecodeCharacterReferences(raw) : raw);
+            }
+            inRawText = false;
+            rawTextFrom = -1;
+        }
+
+        // The last token, when it was text that went to the output.
+        string? lastText = null;
+        // Whether the token before that was text too.
+        var textBeforeLast = false;
+        var previous = HtmlTokenType.EndOfFile;
+        while (true) {
+            var token = tokenizer.Get();
+            if (token.Type != HtmlTokenType.EndOfFile) {
+                textBeforeLast = previous == HtmlTokenType.Character;
+                previous = token.Type;
+                lastText = null;
+            }
+            switch (token.Type) {
+                case HtmlTokenType.EndOfFile:
+                    if (inRawText) {
+                        EndRawText(html.Length);
+                    } else if (lastText is "<" or "</" && !textBeforeLast && html.EndsWith(lastText, StringComparison.Ordinal)) {
+                        // A tag cut off by the end of the input, with no text before it, goes.
+                        output.Length -= lastText == "<" ? "&lt;".Length : "&lt;/".Length;
+                    }
+                    return output.ToString();
+
+                case HtmlTokenType.Character:
+                    if (inRawText) {
+                        if (rawTextFrom < 0) {
+                            rawTextFrom = token.Position.Index;
+                        }
+                    } else if (Text(token.Data)) {
+                        lastText = token.Data;
+                    }
+                    break;
+
+                case HtmlTokenType.StartTag: {
+                    var tag = token.AsTag();
+                    var name = tag.Name;
+                    if (name is "html" or "head" or "body") {
+                        // A document's own structure. Whatever is open in the output ends here.
+                        for (var i = open.Count - 1; i >= 0; i--) {
+                            if (open[i].Kept) {
+                                output.Append("</").Append(open[i].Name).Append('>');
+                            }
+                        }
+                        open.RemoveAll(e => e.Kept);
+                        skipText = suppress = false;
+                        for (var i = 0; i < open.Count; i++) {
+                            open[i] = open[i] with { SkipTextOutside = skipText, SuppressOutside = suppress };
+                            skipText = skipText || TextRemovedWith.Contains(open[i].Name);
+                            suppress = suppress || open[i].Orphan;
+                        }
+                    }
+                    bool kept;
+                    var orphan = !suppress && IsOrphan(name, open);
+                    if (suppress) {
+                        kept = false;
+                    } else if (orphan) {
+                        removals.Add(new($"<{name}>", "outside the element it belongs in; removed with its content"));
+                        kept = false;
+                    } else {
+                        kept = WriteStartTag(tag, html, isPublicResourceUrl, removals, output);
+                    }
+                    if (kept && ClosesParagraph.Contains(name)) {
+                        // The tree builder closes an open <p> here, so a later </p> must not
+                        // reach it, or it would add an empty paragraph.
+                        var p = open.FindLastIndex(e => e.Kept && (e.Name == "p" || ParagraphScopeEnds.Contains(e.Name)));
+                        if (p >= 0 && open[p].Name == "p") {
+                            open.RemoveAt(p);
+                        }
+                    }
+                    if (TextContentModes.TryGetValue(name, out var mode)) {
+                        tokenizer.State = mode;
+                        inRawText = true;
+                        decodeRawText = mode == HtmlParseMode.RCData;
+                    }
+                    if (!VoidElements.Contains(name)) {
+                        open.Add(new(name, kept, orphan, skipText, suppress));
+                        skipText = !kept && (skipText || TextRemovedWith.Contains(name));
+                        suppress = suppress || orphan;
+                    }
+                    break;
+                }
+
+                case HtmlTokenType.EndTag: {
+                    EndRawText(token.Position.Index);
+                    if (tokenizer.State != HtmlParseMode.Plaintext) {
+                        tokenizer.State = HtmlParseMode.PCData;
+                    }
+                    var name = token.Name;
+                    // As in a browser, the end tag of any heading closes whichever heading is open.
+                    var i = Headings.Contains(name)
+                        ? open.FindLastIndex(e => Headings.Contains(e.Name))
+                        : open.FindLastIndex(e => e.Name == name);
+                    if (i < 0) {
+                        // An end tag with no start tag. The tree builder would invent an
+                        // element for some of these, such as </p>.
+                        break;
+                    }
+                    var element = open[i];
+                    open.RemoveRange(i, open.Count - i);
+                    skipText = element.SkipTextOutside;
+                    suppress = element.SuppressOutside;
+                    if (element.Kept) {
+                        output.Append("</").Append(element.Name).Append('>');
+                    }
+                    break;
+                }
+
+                case HtmlTokenType.Comment:
+                    removals.Add(new("comment", "comments are not allowed"));
+                    break;
+
+                default:
+                    // A doctype, or anything else that is neither a tag nor text.
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether an element that belongs inside a table or a select appears outside one. A
+    /// browser ignores such a tag and keeps its content in place, while other implementations
+    /// build the missing table or select around it, so it goes with its content.
+    /// </summary>
+    static bool IsOrphan(string name, List<OpenElement> open) =>
+        (TableParts.Contains(name) && !open.Exists(e => e.Kept && e.Name == "table"))
+        || (name is "option" or "optgroup" && !open.Exists(e => e.Kept && e.Name == "select"));
+
+    /// <summary>
+    /// Whether text here would land directly inside a table, outside any cell or caption. A
+    /// browser moves such text in front of the table. A form there does not count, because a
+    /// browser closes a form inside a table as soon as it opens it.
+    /// </summary>
+    static bool InTableStructure(List<OpenElement> open) {
+        for (var i = open.Count - 1; i >= 0; i--) {
+            if (!open[i].Kept || open[i].Name == "form") {
+                continue;
+            }
+            return TableStructure.Contains(open[i].Name);
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Writes the start tag with its allowed attributes and returns true, or returns false
+    /// when the element goes.
+    /// </summary>
+    bool WriteStartTag(
+        HtmlTagToken tag,
+        string source,
+        Func<string, bool> isPublicResourceUrl,
+        List<Removal> removals,
+        StringBuilder output
+    ) {
+        var name = tag.Name;
+        if (!policy.Elements.Contains(name)) {
+            removals.Add(new($"<{name}>",
+                TextContentModes.ContainsKey(name) || TextRemovedWith.Contains(name)
+                    ? "element not allowed; removed with its content"
+                    : "element not allowed; its content was kept"));
+            return false;
+        }
+
+        var attributes = new List<(string Name, string Value)>();
+        var seen = new HashSet<string>();
+        foreach (var attr in tag.Attributes) {
+            if (!seen.Add(attr.Name)) {
+                continue;
+            }
+            var value = HasValue(source, attr) ? attr.Value : attr.Name;
+            var kept = Judge(name, attr.Name, value, isPublicResourceUrl, out var reason);
+            if (kept is null) {
+                removals.Add(new($"{attr.Name}=\"{Shorten(value)}\" on <{name}>", reason!));
+            } else {
+                attributes.Add((attr.Name, kept));
+            }
+        }
+
+        if (policy.RequiredAttributes.TryGetValue(name, out var required)) {
+            var missing = required.FirstOrDefault(a => !attributes.Exists(x => x.Name == a));
+            if (missing is not null) {
+                removals.Add(new($"<{name}>", $"element removed because it has no allowed {missing}"));
+                return false;
+            }
+        }
+        if (attributes.Count == 0 && policy.RemoveWithoutAttributes.Contains(name)) {
+            removals.Add(new($"<{name}>", "element removed because it has no allowed attributes; its content was kept"));
+            return false;
+        }
+
+        output.Append('<').Append(name);
+        foreach (var (n, v) in attributes) {
+            output.Append(' ').Append(n).Append("=\"");
+            foreach (var c in v) {
+                output.Append(c switch {
+                    '&' => "&amp;",
+                    '"' => "&quot;",
+                    '<' => "&lt;",
+                    '>' => "&gt;",
+                    _ => c.ToString(),
+                });
+            }
+            output.Append('"');
+        }
+        output.Append('>');
+        return true;
+    }
+
+    /// <summary>
+    /// Whether the attribute was written with a value, even an empty one. One written without
+    /// a value, as in <c>&lt;input checked&gt;</c>, takes its own name as its value.
+    /// </summary>
+    static bool HasValue(string source, HtmlAttributeToken attr) {
+        var i = attr.Position.Index;
+        if (i < 0 || i + attr.Name.Length > source.Length
+            || !source.AsSpan(i, attr.Name.Length).Equals(attr.Name, StringComparison.OrdinalIgnoreCase)) {
+            // The position does not point at the name. Fall back to the parsed value.
+            return true;
+        }
+        i += attr.Name.Length;
+        while (i < source.Length && source[i] is ' ' or '\t' or '\n' or '\f' or '\r') {
+            i++;
+        }
+        return i < source.Length && source[i] == '=';
+    }
+
+    /// <summary>
+    /// Decodes character references in text that holds no tags, as in the content of a
+    /// &lt;textarea&gt;. Every &lt; is escaped first, so the tokenizer sees only text.
+    /// </summary>
+    static string DecodeCharacterReferences(string text) {
+        if (!text.Contains('&')) {
+            return text;
+        }
+        var tokenizer = new HtmlTokenizer(new TextSource(text.Replace("<", "&lt;")), HtmlEntityProvider.Resolver);
+        var decoded = new StringBuilder(text.Length);
+        for (var token = tokenizer.Get(); token.Type != HtmlTokenType.EndOfFile; token = tokenizer.Get()) {
+            if (token.Type == HtmlTokenType.Character) {
+                decoded.Append(token.Data);
+            }
+        }
+        return decoded.ToString();
+    }
+
+    static void AppendText(StringBuilder output, string text) {
+        foreach (var c in text) {
+            switch (c) {
+                case '&': output.Append("&amp;"); break;
+                case '<': output.Append("&lt;"); break;
+                case '>': output.Append("&gt;"); break;
+                case '\0': break;
+                default: output.Append(c); break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The value to keep for an attribute, or null with the reason it goes. A value compared
+    /// without regard to case is kept in lowercase.
+    /// </summary>
+    string? Judge(string element, string attribute, string value, Func<string, bool> isPublicResourceUrl, out string? reason) {
+        reason = null;
+        var rule = policy.RuleFor(element, attribute);
+        if (rule is null) {
+            reason = "attribute not allowed";
+            return null;
+        }
+        switch (rule.Kind) {
+            case AppHtmlPolicy.RuleKind.Any:
+                return value;
+            case AppHtmlPolicy.RuleKind.Pattern:
+                if (rule.Pattern!.IsMatch(value)) {
+                    return value;
+                }
+                reason = "value not allowed";
+                return null;
+            case AppHtmlPolicy.RuleKind.Values: {
+                var v = rule.IgnoreCase ? AppHtmlPolicy.AsciiLower(value) : value;
+                if (rule.Values!.Contains(v)) {
+                    return v;
+                }
+                reason = "value not allowed";
+                return null;
+            }
+            case AppHtmlPolicy.RuleKind.ClassList: {
+                var tokens = value.Split(HtmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
+                if (tokens.Length == 0) {
+                    reason = "empty class";
+                    return null;
+                }
+                var unknown = tokens.FirstOrDefault(t => !policy.Classes.Contains(t));
+                if (unknown is null) {
+                    return value;
+                }
+                reason = $"class \"{unknown}\" is not a platform class";
+                return null;
+            }
+            case AppHtmlPolicy.RuleKind.PublicResource:
+                if (isPublicResourceUrl(value)) {
+                    return value;
+                }
+                reason = "not the URL of a file in the public resources directory; use context.publicUrl(path)";
+                return null;
+            default:
+                reason = "attribute not allowed";
+                return null;
+        }
+    }
+
+    /// <summary>Step 2: parses HTML as the content of a &lt;body&gt;, as a browser would.</summary>
+    static IElement ParseBody(string html) {
         var parser = new HtmlParser();
         var document = parser.ParseDocument("<!doctype html><html><head></head><body></body></html>");
         var body = document.Body!;
         foreach (var node in parser.ParseFragment(html, body).ToArray()) {
             body.AppendChild(node);
         }
-        CleanChildren(body, isPublicResourceUrl, removals);
-        return body.InnerHtml;
+        return body;
     }
 
-    void CleanChildren(INode parent, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
-        foreach (var child in parent.ChildNodes.ToArray()) {
+    static void RemoveWhitespaceText(INode node) {
+        foreach (var child in node.ChildNodes.ToArray()) {
+            if (child is IText text) {
+                if (node is IElement parent
+                    && NoWhitespaceIn.Contains(parent.LocalName)
+                    && text.Data.AsSpan().IndexOfAnyExcept(HtmlWhitespace) < 0) {
+                    node.RemoveChild(child);
+                }
+            } else {
+                RemoveWhitespaceText(child);
+            }
+        }
+    }
+
+    /// <summary>Step 3: what in the tree the policy does not allow, or null when nothing.</summary>
+    string? Check(INode node, Func<string, bool> isPublicResourceUrl) {
+        foreach (var child in node.ChildNodes) {
             switch (child) {
                 case IText:
                     break;
-                case IElement element:
-                    CleanElement(element, isPublicResourceUrl, removals);
+                case IElement e: {
+                    var name = e.LocalName;
+                    if (e.NamespaceUri != NamespaceNames.HtmlUri || !policy.Elements.Contains(name)) {
+                        return $"<{name}> is not allowed";
+                    }
+                    foreach (var attr in e.Attributes) {
+                        if (attr.NamespaceUri is not null
+                            || Judge(name, attr.Name, attr.Value, isPublicResourceUrl, out _) != attr.Value) {
+                            return $"{attr.Name} on <{name}> is not allowed";
+                        }
+                    }
+                    if (policy.RequiredAttributes.TryGetValue(name, out var required)
+                        && required.Any(a => !e.HasAttribute(a))) {
+                        return $"<{name}> lacks a required attribute";
+                    }
+                    if (e.Attributes.Length == 0 && policy.RemoveWithoutAttributes.Contains(name)) {
+                        return $"<{name}> has no attributes";
+                    }
+                    if (Check(e, isPublicResourceUrl) is { } inner) {
+                        return inner;
+                    }
                     break;
+                }
                 default:
-                    // Comments, processing instructions, and anything else that is not text.
-                    parent.RemoveChild(child);
-                    break;
+                    return "a comment or other node that is not allowed";
             }
         }
-    }
-
-    void CleanElement(IElement element, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
-        var name = element.LocalName;
-        var isHtml = element.NamespaceUri == NamespaceNames.HtmlUri;
-
-        if (policy.DropWithContent.Contains(name)) {
-            removals.Add(new($"<{name}>", "element not allowed; removed with its content"));
-            element.Remove();
-            return;
-        }
-
-        CleanChildren(element, isPublicResourceUrl, removals);
-
-        if (!isHtml || !policy.Elements.Contains(name)) {
-            removals.Add(new($"<{name}>", "element not allowed; its content was kept"));
-            Unwrap(element);
-            return;
-        }
-
-        foreach (var attr in element.Attributes.ToArray()) {
-            var reason = CleanAttribute(element, name, attr, isPublicResourceUrl);
-            if (reason is not null) {
-                removals.Add(new($"{attr.Name}=\"{Shorten(attr.Value)}\" on <{name}>", reason));
-                if (attr.NamespaceUri is null) {
-                    element.RemoveAttribute(attr.Name);
-                } else {
-                    element.RemoveAttribute(attr.NamespaceUri, attr.LocalName);
-                }
-            }
-        }
-
-        if (policy.RequiredAttributes.TryGetValue(name, out var required)) {
-            var missing = required.FirstOrDefault(a => !element.HasAttribute(a));
-            if (missing is not null) {
-                removals.Add(new($"<{name}>", $"element removed because it has no allowed {missing}"));
-                Unwrap(element);
-                return;
-            }
-        }
-        if (element.Attributes.Length == 0 && policy.RemoveWithoutAttributes.Contains(name)) {
-            removals.Add(new($"<{name}>", "element removed because it has no allowed attributes; its content was kept"));
-            Unwrap(element);
-        }
-    }
-
-    /// <summary>Sets the attribute's kept value and returns null, or returns why it must go.</summary>
-    string? CleanAttribute(IElement element, string elementName, IAttr attr, Func<string, bool> isPublicResourceUrl) {
-        if (attr.NamespaceUri is not null) {
-            return "attribute not allowed";
-        }
-        var rule = policy.RuleFor(elementName, attr.Name);
-        if (rule is null) {
-            return "attribute not allowed";
-        }
-        var value = attr.Value;
-        switch (rule.Kind) {
-            case AppHtmlPolicy.RuleKind.Any:
-                return null;
-            case AppHtmlPolicy.RuleKind.Pattern:
-                return rule.Pattern!.IsMatch(value) ? null : "value not allowed";
-            case AppHtmlPolicy.RuleKind.Values: {
-                var v = rule.IgnoreCase ? value.ToLowerInvariant() : value;
-                if (!rule.Values!.Contains(v)) {
-                    return "value not allowed";
-                }
-                element.SetAttribute(attr.Name, v);
-                return null;
-            }
-            case AppHtmlPolicy.RuleKind.ClassList: {
-                var tokens = value.Split(HtmlWhitespace, StringSplitOptions.RemoveEmptyEntries);
-                if (tokens.Length == 0) {
-                    return "empty class";
-                }
-                var unknown = tokens.FirstOrDefault(t => !policy.Classes.Contains(t));
-                return unknown is null ? null : $"class \"{unknown}\" is not a platform class";
-            }
-            case AppHtmlPolicy.RuleKind.Boolean:
-                // Any value means true in HTML. Writing the name keeps the output the same
-                // whichever implementation of the policy produced it.
-                element.SetAttribute(attr.Name, attr.Name);
-                return null;
-            case AppHtmlPolicy.RuleKind.PublicResource:
-                return isPublicResourceUrl(value)
-                    ? null
-                    : "not the URL of a file in the public resources directory; use context.publicUrl(path)";
-            default:
-                return "attribute not allowed";
-        }
-    }
-
-    static void Unwrap(IElement element) {
-        var parent = element.Parent;
-        if (parent is null) {
-            return;
-        }
-        while (element.FirstChild is { } child) {
-            parent.InsertBefore(child, element);
-        }
-        element.Remove();
+        return null;
     }
 
     static string Shorten(string s) => s.Length <= 60 ? s : s[..57] + "...";

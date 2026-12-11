@@ -44,7 +44,24 @@ public class AppHtmlPolicyTest {
     [Fact]
     public void RejectsRuleWithoutExactlyOneKind() {
         Assert.Throws<FormatException>(() => WithAttributes("""{ "names": ["id"], "elements": ["p"] }"""));
-        Assert.Throws<FormatException>(() => WithAttributes("""{ "names": ["id"], "elements": ["p"], "any": true, "boolean": true }"""));
+        Assert.Throws<FormatException>(() => WithAttributes("""{ "names": ["id"], "elements": ["p"], "any": true, "pattern": "x" }"""));
+    }
+
+    [Fact]
+    public void RejectsUnknownKeys() {
+        var top = Assert.Throws<FormatException>(() => AppHtmlPolicy.Parse(
+            Minimal.Replace("ATTRS", "").Replace("\"classes\"", "\"dropWithContent\": [\"script\"], \"classes\"")));
+        Assert.Contains("dropWithContent", top.Message);
+        var rule = Assert.Throws<FormatException>(() => WithAttributes("""{ "names": ["checked"], "elements": ["input"], "boolean": true }"""));
+        Assert.Contains("boolean", rule.Message);
+    }
+
+    [Theory]
+    [InlineData("CHECKBOX", "checkbox")]
+    [InlineData("chec\u212Abox", "chec\u212Abox")]
+    [InlineData("\u00C9t\u00C9", "\u00C9t\u00C9")]
+    public void AsciiLowerChangesOnlyAToZ(string value, string lowered) {
+        Assert.Equal(lowered, AppHtmlPolicy.AsciiLower(value));
     }
 
     [Fact]

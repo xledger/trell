@@ -13,7 +13,7 @@ sealed class AppHtmlPolicy {
     public const string Format = "trell-app-html-policy/1";
 
     /// <summary>How one attribute rule judges a value.</summary>
-    public enum RuleKind { Any, Pattern, Values, ClassList, Boolean, PublicResource }
+    public enum RuleKind { Any, Pattern, Values, ClassList, PublicResource }
 
     public sealed record AttributeRule(
         RuleKind Kind,
@@ -23,7 +23,6 @@ sealed class AppHtmlPolicy {
     );
 
     public required FrozenSet<string> Elements { get; init; }
-    public required FrozenSet<string> DropWithContent { get; init; }
     public required FrozenSet<string> RemoveWithoutAttributes { get; init; }
     public required FrozenDictionary<string, string[]> RequiredAttributes { get; init; }
     public required FrozenSet<string> Classes { get; init; }
@@ -64,6 +63,7 @@ sealed class AppHtmlPolicy {
         if (Str(root, "format") != Format) {
             throw new FormatException($"The policy's \"format\" must be \"{Format}\".");
         }
+        RefuseUnknownKeys(root, "the policy", TopLevelKeys);
 
         var elements = Strings(root, "elements");
         var attributes = new Dictionary<string, AttributeRule>();
@@ -93,7 +93,6 @@ sealed class AppHtmlPolicy {
         var resources = root.GetProperty("publicResources");
         return new AppHtmlPolicy {
             Elements = elements.ToFrozenSet(),
-            DropWithContent = Strings(root, "dropWithContent").ToFrozenSet(),
             RemoveWithoutAttributes = Strings(root, "removeWithoutAttributes").ToFrozenSet(),
             RequiredAttributes = required.ToFrozenDictionary(),
             Classes = Strings(root, "classes").ToFrozenSet(),
@@ -103,14 +102,41 @@ sealed class AppHtmlPolicy {
         };
     }
 
+    static readonly string[] TopLevelKeys =
+        ["format", "elements", "removeWithoutAttributes", "requiredAttributes", "classes", "attributes", "publicResources"];
+
+    static readonly string[] RuleKeys =
+        ["names", "elements", "any", "pattern", "values", "ignoreCase", "classList", "publicResource"];
+
+    /// <summary>
+    /// A key this reader does not know would be a rule it silently ignores, so the file would
+    /// mean something different here than in an implementation that knows the key.
+    /// </summary>
+    static void RefuseUnknownKeys(JsonElement e, string what, string[] known) {
+        foreach (var p in e.EnumerateObject()) {
+            if (!known.Contains(p.Name)) {
+                throw new FormatException($"Unknown key \"{p.Name}\" in {what}.");
+            }
+        }
+    }
+
+    /// <summary>Lowercases A to Z only, as HTML does when it compares names and keywords.</summary>
+    public static string AsciiLower(string s) =>
+        string.Create(s.Length, s, (span, src) => {
+            for (var i = 0; i < src.Length; i++) {
+                span[i] = char.IsAsciiLetterUpper(src[i]) ? (char)(src[i] + 32) : src[i];
+            }
+        });
+
     static AttributeRule ParseRule(JsonElement rule) {
+        RefuseUnknownKeys(rule, "an attribute rule", RuleKeys);
         var kinds = new List<AttributeRule>();
         if (Flag(rule, "any")) {
             kinds.Add(new(RuleKind.Any, null, null, false));
         }
         if (rule.TryGetProperty("pattern", out var pattern)) {
-            // Anchored so that the whole value must match, as Java's Matcher.matches() does. \z,
-            // not $, which would also accept a value that ends with a newline.
+            // Anchored so that the whole value must match. \z, not $, which would also accept a
+            // value that ends with a newline.
             var regex = new Regex(
                 @"\A(?:" + pattern.GetString() + @")\z",
                 RegexOptions.CultureInvariant
@@ -120,22 +146,19 @@ sealed class AppHtmlPolicy {
         if (rule.TryGetProperty("values", out var values)) {
             var ignoreCase = Flag(rule, "ignoreCase");
             var set = values.EnumerateArray()
-                .Select(v => ignoreCase ? v.GetString()!.ToLowerInvariant() : v.GetString()!)
+                .Select(v => ignoreCase ? AsciiLower(v.GetString()!) : v.GetString()!)
                 .ToFrozenSet();
             kinds.Add(new(RuleKind.Values, null, set, ignoreCase));
         }
         if (Flag(rule, "classList")) {
             kinds.Add(new(RuleKind.ClassList, null, null, false));
         }
-        if (Flag(rule, "boolean")) {
-            kinds.Add(new(RuleKind.Boolean, null, null, false));
-        }
         if (Flag(rule, "publicResource")) {
             kinds.Add(new(RuleKind.PublicResource, null, null, false));
         }
         if (kinds.Count != 1) {
             throw new FormatException(
-                "Each attribute rule needs exactly one of any, pattern, values, classList, boolean, publicResource."
+                "Each attribute rule needs exactly one of any, pattern, values, classList, publicResource."
             );
         }
         return kinds[0];
