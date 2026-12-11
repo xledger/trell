@@ -157,6 +157,7 @@ return `<img src="${src}" alt="Logo">`;
 ```
 
 - The path is relative to `.trell/resources/public` and follows the rules for file names in "Modules and files": letters, digits, `_`, `-`, `.`, and `/` only, no leading `/`, no `..` or `.` segments, no segment that starts or ends with `.`, and the case must match the file on disk. A path with a space, `\`, `?`, `#`, or `%` is refused.
+- The file, `.trell/resources/public`, and every directory on the way must be plain files and directories, not symbolic links or junctions; `publicUrl` throws for a link.
 - `publicUrl` checks that the file exists. It throws an `Error` starting with `context.publicUrl:` when the path breaks a rule, when the file is missing, or when the work order has no prefix, and a `TypeError` when the path is not a string.
 - `trell run` and `trell run-file` send no prefix, so `publicUrl` throws there. Catch the error if a handler should still run locally.
 - The host decides whether to serve the files and which file types and sizes it accepts. Anyone with a URL can fetch the file, so put nothing secret there.

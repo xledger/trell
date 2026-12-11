@@ -61,7 +61,7 @@ public class PublicResourcesTest : IDisposable {
     [InlineData(
         "IMG/icon-2.svg",
         "\"IMG/icon-2.svg\" not found in .trell/resources/public; "
-            + "the file on disk is \"img/Icon-2.svg\""
+            + "the file on disk is \".trell/resources/public/img/Icon-2.svg\""
     )]
     public void MissingFilesAreRejected(string path, string message) {
         var ex = Assert.Throws<FileNotFoundException>(() => Resources().Url(path));
@@ -72,6 +72,76 @@ public class PublicResourcesTest : IDisposable {
     public void FileOutsideThePublicDirectoryIsNotFound() {
         File.WriteAllText(Path.Join(codeDir, "worker.js"), "");
         Assert.Throws<FileNotFoundException>(() => Resources().Url("worker.js"));
+    }
+
+    [Fact]
+    public void CaseOfThePublicDirectoryMustMatch() {
+        // Only case-insensitive file systems find the file at all; on others this checks that
+        // the file is not found, which is the same outcome.
+        var dir = Directory.CreateTempSubdirectory("trell_public_resources_case_").FullName;
+        try {
+            Directory.CreateDirectory(Path.Join(dir, ".Trell/Resources/Public"));
+            File.WriteAllBytes(Path.Join(dir, ".Trell/Resources/Public/a.png"), [1]);
+            var ex = Assert.Throws<FileNotFoundException>(
+                () => new PublicResources(PREFIX, dir).Url("a.png")
+            );
+            Assert.StartsWith("\"a.png\" not found in .trell/resources/public", ex.Message);
+        } finally {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    // Creating a symbolic link needs developer mode or elevation on Windows. Where it is not
+    // allowed, these tests return without checking anything.
+    static bool TryCreateLink(Func<FileSystemInfo> create) {
+        try {
+            create();
+            return true;
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            return false;
+        }
+    }
+
+    [Fact]
+    public void FileLinkIsRejected() {
+        var outside = Path.Join(codeDir, "secret.txt");
+        File.WriteAllText(outside, "");
+        var link = Path.Join(codeDir, PublicResources.DirectoryPath, "secret.png");
+        if (!TryCreateLink(() => File.CreateSymbolicLink(link, outside))) {
+            return;
+        }
+        var ex = Assert.Throws<FileNotFoundException>(() => Resources().Url("secret.png"));
+        Assert.Contains("\".trell/resources/public/secret.png\" is a link", ex.Message);
+    }
+
+    [Fact]
+    public void LinkedDirectoryInsidePublicIsRejected() {
+        var link = Path.Join(codeDir, PublicResources.DirectoryPath, "linked");
+        var target = Path.Join(codeDir, PublicResources.DirectoryPath, "img");
+        if (!TryCreateLink(() => Directory.CreateSymbolicLink(link, target))) {
+            return;
+        }
+        var ex = Assert.Throws<FileNotFoundException>(() => Resources().Url("linked/Icon-2.svg"));
+        Assert.Contains("\".trell/resources/public/linked\" is a link", ex.Message);
+    }
+
+    [Fact]
+    public void LinkedPublicDirectoryIsRejected() {
+        var dir = Directory.CreateTempSubdirectory("trell_public_resources_link_").FullName;
+        try {
+            Directory.CreateDirectory(Path.Join(dir, ".trell/resources"));
+            var link = Path.Join(dir, PublicResources.DirectoryPath);
+            var target = Path.Join(codeDir, PublicResources.DirectoryPath);
+            if (!TryCreateLink(() => Directory.CreateSymbolicLink(link, target))) {
+                return;
+            }
+            var ex = Assert.Throws<FileNotFoundException>(
+                () => new PublicResources(PREFIX, dir).Url("logo.png")
+            );
+            Assert.Contains("\".trell/resources/public\" is a link", ex.Message);
+        } finally {
+            Directory.Delete(dir, true);
+        }
     }
 
     [Theory]

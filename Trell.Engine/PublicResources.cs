@@ -18,18 +18,19 @@ public sealed class PublicResources {
     public const string DirectoryPath = ".trell/resources/public";
 
     readonly string? urlPrefix;
-    readonly string directory;
+    readonly string codeDirectory;
 
     public PublicResources(string? urlPrefix, string codeDirectory) {
         this.urlPrefix = string.IsNullOrEmpty(urlPrefix) ? null : urlPrefix;
-        directory = Path.GetFullPath(Path.Join(codeDirectory, DirectoryPath));
+        this.codeDirectory = Path.GetFullPath(codeDirectory);
     }
 
     /// <summary>
     /// Returns the URL of the file at <paramref name="path"/>, relative to the public resources
     /// directory. The path follows the rules for code file names: letters, digits, '_', '-',
     /// '.', and '/' only, no "..", no segment that starts or ends with '.', and the case must
-    /// match the file on disk. Throws <see cref="ArgumentException"/> when the path breaks a
+    /// match the file on disk. The file and the directories that lead to it from the code
+    /// directory must not be symbolic links, junctions, or other reparse points. Throws <see cref="ArgumentException"/> when the path breaks a
     /// rule, <see cref="FileNotFoundException"/> when no such file exists, and
     /// <see cref="InvalidOperationException"/> when the work order gave no URL prefix.
     /// </summary>
@@ -45,7 +46,8 @@ public sealed class PublicResources {
             );
         }
 
-        var file = Path.Join([directory, .. trellPath.PathSegments]);
+        string[] segments = [.. DirectoryPath.Split('/'), .. trellPath.PathSegments];
+        var file = Path.Join([codeDirectory, .. segments]);
         if (!File.Exists(file)) {
             throw new FileNotFoundException(
                 $"\"{path}\" not found in {DirectoryPath}",
@@ -53,12 +55,27 @@ public sealed class PublicResources {
             );
         }
         // Names must match exactly, as for code files, so that the URL also works when the host
-        // serves the files from a case-sensitive store.
-        if (CodeFileCase.TryFindCaseMismatch(directory, file, out var pathOnDisk)) {
+        // serves the files from a case-sensitive store. The check starts at the code directory so
+        // that it covers the names of the public resources directory too.
+        if (CodeFileCase.TryFindCaseMismatch(codeDirectory, file, out var pathOnDisk)) {
             throw new FileNotFoundException(
                 $"\"{path}\" not found in {DirectoryPath}; the file on disk is \"{pathOnDisk}\"",
                 path
             );
+        }
+        // A host that serves the files from a git tree or another store sees a link as a link,
+        // not as its target, so a link would give a URL that fails. Refusing links also keeps
+        // the URL from naming a file outside the public resources directory.
+        for (int i = 1; i <= segments.Length; i++) {
+            var current = Path.Join([codeDirectory, .. segments[..i]]);
+            if (new FileInfo(current).Attributes.HasFlag(FileAttributes.ReparsePoint)) {
+                var link = string.Join('/', segments[..i]);
+                throw new FileNotFoundException(
+                    $"\"{path}\" not found in {DirectoryPath}; \"{link}\" is a link, "
+                        + "and public resources must be plain files and directories",
+                    path
+                );
+            }
         }
 
         if (urlPrefix is null) {
