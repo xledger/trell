@@ -45,6 +45,9 @@ public class RunCommandSettings : CommandSettings {
     [CommandOption("--form <key=value>"), Description("For app: adds a form field to a POST")]
     public string[]? Form { get; set; }
 
+    [CommandOption("--dev-token <token>"), Description("For app: the token that trell dev printed, so that image URLs point at that server")]
+    public string? DevToken { get; set; }
+
     public Dictionary<string, string>? ValidatedHeaders { get; private set; }
 
     /// <summary>Splits each "key=value" at its first '='. Null when one has no '='.</summary>
@@ -75,6 +78,9 @@ public class RunCommandSettings : CommandSettings {
         }
         if (KeyValues(Form) is null || KeyValues(Query) is null) {
             return ValidationResult.Error("--form and --query take key=value");
+        }
+        if (DevToken is not null && (DevToken == "" || !DevToken.All(char.IsAsciiLetterOrDigit))) {
+            return ValidationResult.Error("--dev-token takes the letters and digits that trell dev printed");
         }
         if (!Apps.AppContract.IsValidSubPath(AppPath ?? "")) {
             return ValidationResult.Error("--path must not hold control characters or a '.' or '..' segment");
@@ -292,10 +298,14 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         };
     }
 
+    /// <summary>The token in image URLs when trell run app gets no --dev-token.</summary>
+    internal const string DevTokenPlaceholder = "TOKEN";
+
     /// <summary>
     /// Runs handleAppRequest once and writes the sanitized HTML to <paramref name="output"/>.
     /// Returns 0 when the handler returns a valid response, else 1. Images get the URLs that
-    /// trell dev would serve them at.
+    /// trell dev would serve them at, with <see cref="RunCommandSettings.DevToken"/> as the token,
+    /// or <see cref="DevTokenPlaceholder"/> when none is given.
     /// </summary>
     internal static async Task<int> RunAppAsync(
         RunCommandSettings settings,
@@ -314,7 +324,7 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
             settings.App!,
             Guid.NewGuid().ToString()
         );
-        var publicUrl = $"http://localhost:{devConfig.Port}/public/";
+        var publicUrl = Apps.DevServer.PublicUrl($"http://localhost:{devConfig.Port}", settings.DevToken ?? DevTokenPlaceholder);
         var reply = await runner.RunAsync(request, devConfig.ViewerFor(settings.App!), env, publicUrl);
         switch (reply) {
             case Apps.AppRunner.Page page:

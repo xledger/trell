@@ -62,6 +62,35 @@ public class AppHtmlSanitizerTest {
         Assert.Contains(result.Removals, r => r.What == "text inside <noscript>");
     }
 
+    [Theory]
+    [InlineData("<foo>x", 40_000)]
+    [InlineData("<div>", 50_000)]
+    [InlineData("<p><div>", 30_000)]
+    [InlineData("<b>x", 60_000)]
+    [InlineData("<table><tr><td>", 15_000)]
+    [InlineData("<form>x", 35_000)]
+    [InlineData("<h1><h2></h1>", 18_000)]
+    [InlineData("<select><input name=a>", 10_000)]
+    [InlineData("<noscript><body>", 15_000)]
+    public void FilteringDeeplyNestedInputTakesLinearTime(string unit, int count) {
+        // About 250 KB of tags that mostly never close. When step 1 scanned the open elements
+        // for each tag, inputs like these took seconds; now each takes milliseconds. The bound
+        // is loose so that a slow CI machine passes.
+        var html = string.Concat(Enumerable.Repeat(unit, count));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        sanitizer.Filter(html, _ => false, []);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"{unit} x {count}: {watch.Elapsed}");
+    }
+
+    [Fact]
+    public void ClosesASelectAtAFormControlInsideIt() {
+        // The tree builder closes the select at <input>, so the option after it is outside
+        // any select and goes. Sanitizing the output again changes nothing.
+        var result = sanitizer.Sanitize("<select><input name=a><option>x", _ => false);
+        Assert.Equal("<select></select><input name=\"a\">", result.Html);
+        Assert.Equal(result.Html, sanitizer.Sanitize(result.Html, _ => false).Html);
+    }
+
     [Fact]
     public void EmptyInputGivesEmptyOutput() {
         Assert.Equal("", sanitizer.Sanitize("", _ => false).Html);

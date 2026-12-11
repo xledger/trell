@@ -129,13 +129,127 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     }
 
     /// <summary>One element that is open in the input, and the text rule outside it.</summary>
-    readonly record struct OpenElement(string Name, bool Kept, bool Orphan, bool SkipTextOutside, bool SuppressOutside);
+    sealed class OpenElement(string name, bool kept, bool orphan, bool skipTextOutside, bool suppressOutside, int resets) {
+        public string Name { get; } = name;
+        public bool Kept { get; } = kept;
+        public bool Orphan { get; } = orphan;
+        public bool SkipTextOutside { get; } = skipTextOutside;
+        public bool SuppressOutside { get; } = suppressOutside;
+        /// <summary>How many times html, head, or body had closed every kept element when this one opened.</summary>
+        public int Resets { get; } = resets;
+        public LinkedListNode<OpenElement>? Node { get; set; }
+        public bool Closed => Node is null;
+    }
+
+    /// <summary>
+    /// The elements open in the input, innermost last. Every question step 1 asks about them
+    /// takes constant time, counted over the whole input, so step 1 takes time linear in the
+    /// input however deeply its tags nest. The stacks below drop closed elements only when one
+    /// reaches the top.
+    /// </summary>
+    sealed class OpenElements {
+        readonly LinkedList<OpenElement> list = new();
+        readonly Dictionary<string, Stack<OpenElement>> byName = new();
+        readonly Stack<OpenElement> headings = new();
+        readonly Stack<OpenElement> kept = new();
+        readonly Stack<OpenElement> keptNotForm = new();
+        readonly Stack<OpenElement> keptParagraphOrScopeEnd = new();
+        readonly Stack<OpenElement> keptTables = new();
+        readonly Stack<OpenElement> keptSelects = new();
+
+        /// <summary>Removed elements open whose text is removed with them.</summary>
+        public int TextRemovers { get; private set; }
+        /// <summary>Orphans open.</summary>
+        public int Orphans { get; private set; }
+        /// <summary>How many times html, head, or body closed every kept element.</summary>
+        public int Resets { get; private set; }
+
+        public OpenElement? Innermost => list.Last?.Value;
+
+        public void Add(OpenElement e) {
+            e.Node = list.AddLast(e);
+            if (!byName.TryGetValue(e.Name, out var named)) {
+                byName[e.Name] = named = new();
+            }
+            named.Push(e);
+            if (Headings.Contains(e.Name)) {
+                headings.Push(e);
+            }
+            if (e.Kept) {
+                kept.Push(e);
+                if (e.Name != "form") {
+                    keptNotForm.Push(e);
+                }
+                if (e.Name == "p" || ParagraphScopeEnds.Contains(e.Name)) {
+                    keptParagraphOrScopeEnd.Push(e);
+                }
+                if (e.Name == "table") {
+                    keptTables.Push(e);
+                }
+                if (e.Name == "select") {
+                    keptSelects.Push(e);
+                }
+            } else if (TextRemovedWith.Contains(e.Name)) {
+                TextRemovers++;
+            }
+            if (e.Orphan) {
+                Orphans++;
+            }
+        }
+
+        public void Remove(OpenElement e) {
+            list.Remove(e.Node!);
+            e.Node = null;
+            if (!e.Kept && TextRemovedWith.Contains(e.Name)) {
+                TextRemovers--;
+            }
+            if (e.Orphan) {
+                Orphans--;
+            }
+        }
+
+        /// <summary>Closes <paramref name="e"/> and every element inside it.</summary>
+        public void CloseFrom(OpenElement e) {
+            while (!e.Closed) {
+                Remove(list.Last!.Value);
+            }
+        }
+
+        static OpenElement? Top(Stack<OpenElement>? stack) {
+            if (stack is null) {
+                return null;
+            }
+            while (stack.TryPeek(out var e) && e.Closed) {
+                stack.Pop();
+            }
+            return stack.TryPeek(out var top) ? top : null;
+        }
+
+        public OpenElement? LastNamed(string name) => Top(byName.GetValueOrDefault(name));
+        public OpenElement? LastHeading() => Top(headings);
+        public OpenElement? InnermostKeptNotForm() => Top(keptNotForm);
+        public OpenElement? InnermostKeptParagraphOrScopeEnd() => Top(keptParagraphOrScopeEnd);
+        public OpenElement? InnermostKeptSelect() => Top(keptSelects);
+        public bool HasKeptTable => Top(keptTables) is not null;
+        public bool HasKeptSelect => Top(keptSelects) is not null;
+
+        /// <summary>Closes every kept element, innermost first, and returns their names.</summary>
+        public List<string> CloseKept() {
+            var names = new List<string>();
+            while (Top(kept) is { } e) {
+                names.Add(e.Name);
+                Remove(e);
+            }
+            Resets++;
+            return names;
+        }
+    }
 
     /// <summary>Step 1: keeps the allowed tags and attributes, and the text the rules keep.</summary>
-    string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
+    internal string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
         var tokenizer = new HtmlTokenizer(new TextSource(html), HtmlEntityProvider.Resolver);
         var output = new StringBuilder(html.Length);
-        var open = new List<OpenElement>();
+        var open = new OpenElements();
         var skipText = false;
         // Inside a table part that is outside any table, where nothing is kept.
         var suppress = false;
@@ -151,7 +265,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                 return true;
             }
             if (data.AsSpan().IndexOfAnyExcept(HtmlWhitespace) >= 0) {
-                var where = open.Count > 0 ? $"text inside <{open[^1].Name}>" : "text";
+                var where = open.Innermost is { } e ? $"text inside <{e.Name}>" : "text";
                 if (removals.Count == 0 || removals[^1].What != where) {
                     removals.Add(new(where, skipText || suppress
                         ? "removed with the element around it"
@@ -169,6 +283,16 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             }
             inRawText = false;
             rawTextFrom = -1;
+        }
+
+        // Closes an open element and everything inside it, and restores the text rules outside it.
+        void Close(OpenElement element) {
+            var reset = element.Resets != open.Resets;
+            open.CloseFrom(element);
+            // After html, head, or body closed every kept element, only removed elements
+            // remain outside this one, so the counts give the rules.
+            skipText = reset ? open.TextRemovers > 0 : element.SkipTextOutside;
+            suppress = reset ? open.Orphans > 0 : element.SuppressOutside;
         }
 
         // The last token, when it was text that went to the output.
@@ -208,18 +332,13 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     var name = tag.Name;
                     if (name is "html" or "head" or "body") {
                         // A document's own structure. Whatever is open in the output ends here.
-                        for (var i = open.Count - 1; i >= 0; i--) {
-                            if (open[i].Kept) {
-                                output.Append("</").Append(open[i].Name).Append('>');
-                            }
+                        // Only removed elements stay open, so the text rules now depend on
+                        // them alone.
+                        foreach (var closed in open.CloseKept()) {
+                            output.Append("</").Append(closed).Append('>');
                         }
-                        open.RemoveAll(e => e.Kept);
-                        skipText = suppress = false;
-                        for (var i = 0; i < open.Count; i++) {
-                            open[i] = open[i] with { SkipTextOutside = skipText, SuppressOutside = suppress };
-                            skipText = skipText || TextRemovedWith.Contains(open[i].Name);
-                            suppress = suppress || open[i].Orphan;
-                        }
+                        skipText = open.TextRemovers > 0;
+                        suppress = open.Orphans > 0;
                     }
                     bool kept;
                     var orphan = !suppress && IsOrphan(name, open);
@@ -234,10 +353,14 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     if (kept && ClosesParagraph.Contains(name)) {
                         // The tree builder closes an open <p> here, so a later </p> must not
                         // reach it, or it would add an empty paragraph.
-                        var p = open.FindLastIndex(e => e.Kept && (e.Name == "p" || ParagraphScopeEnds.Contains(e.Name)));
-                        if (p >= 0 && open[p].Name == "p") {
-                            open.RemoveAt(p);
+                        if (open.InnermostKeptParagraphOrScopeEnd() is { Name: "p" } p) {
+                            open.Remove(p);
                         }
+                    }
+                    if (kept && name is "input" or "textarea" && open.InnermostKeptSelect() is { } select) {
+                        // The tree builder closes a select at these tags, so what follows is
+                        // outside it.
+                        Close(select);
                     }
                     if (TextContentModes.TryGetValue(name, out var mode)) {
                         tokenizer.State = mode;
@@ -245,7 +368,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                         decodeRawText = mode == HtmlParseMode.RCData;
                     }
                     if (!VoidElements.Contains(name)) {
-                        open.Add(new(name, kept, orphan, skipText, suppress));
+                        open.Add(new(name, kept, orphan, skipText, suppress, open.Resets));
                         skipText = !kept && (skipText || TextRemovedWith.Contains(name));
                         suppress = suppress || orphan;
                     }
@@ -259,18 +382,13 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     }
                     var name = token.Name;
                     // As in a browser, the end tag of any heading closes whichever heading is open.
-                    var i = Headings.Contains(name)
-                        ? open.FindLastIndex(e => Headings.Contains(e.Name))
-                        : open.FindLastIndex(e => e.Name == name);
-                    if (i < 0) {
+                    var element = Headings.Contains(name) ? open.LastHeading() : open.LastNamed(name);
+                    if (element is null) {
                         // An end tag with no start tag. The tree builder would invent an
                         // element for some of these, such as </p>.
                         break;
                     }
-                    var element = open[i];
-                    open.RemoveRange(i, open.Count - i);
-                    skipText = element.SkipTextOutside;
-                    suppress = element.SuppressOutside;
+                    Close(element);
                     if (element.Kept) {
                         output.Append("</").Append(element.Name).Append('>');
                     }
@@ -293,24 +411,17 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// browser ignores such a tag and keeps its content in place, while other implementations
     /// build the missing table or select around it, so it goes with its content.
     /// </summary>
-    static bool IsOrphan(string name, List<OpenElement> open) =>
-        (TableParts.Contains(name) && !open.Exists(e => e.Kept && e.Name == "table"))
-        || (name is "option" or "optgroup" && !open.Exists(e => e.Kept && e.Name == "select"));
+    static bool IsOrphan(string name, OpenElements open) =>
+        (TableParts.Contains(name) && !open.HasKeptTable)
+        || (name is "option" or "optgroup" && !open.HasKeptSelect);
 
     /// <summary>
     /// Whether text here would land directly inside a table, outside any cell or caption. A
     /// browser moves such text in front of the table. A form there does not count, because a
     /// browser closes a form inside a table as soon as it opens it.
     /// </summary>
-    static bool InTableStructure(List<OpenElement> open) {
-        for (var i = open.Count - 1; i >= 0; i--) {
-            if (!open[i].Kept || open[i].Name == "form") {
-                continue;
-            }
-            return TableStructure.Contains(open[i].Name);
-        }
-        return false;
-    }
+    static bool InTableStructure(OpenElements open) =>
+        open.InnermostKeptNotForm() is { } e && TableStructure.Contains(e.Name);
 
     /// <summary>
     /// Writes the start tag with its allowed attributes and returns true, or returns false

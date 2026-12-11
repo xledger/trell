@@ -57,9 +57,9 @@ trell run app --app hello                          # prints the sanitized HTML
 trell run app --app hello --method POST --form name=Ada --query tab=2 --path orders/42
 ```
 
-`trell dev` runs the handler for each request as a host would, with the same sanitizer, stylesheet, headers, form handling, and redirects, and serves `.trell/resources/public` at `/public/`. Every app URL holds a random token that the server prints at startup and changes on every run; requests without it get a 404. An app's root URL has no trailing slash. It logs a warning for every element and attribute the sanitizer removed; read those logs when something does not show up. It shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again on every request. Each run may take 5 seconds to load and 10 to run.
+`trell dev` runs the handler for each request as a host would, with the same sanitizer, stylesheet, headers, form handling, and redirects, and serves `.trell/resources/public` at `/public/<token>/`. Every app and image URL holds a random token that the server prints at startup and changes on every run; requests without it get a 404. An app's root URL has no trailing slash. It logs a warning for every element and attribute the sanitizer removed; read those logs when something does not show up. It shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again on every request. Each run may take 5 seconds to load and 10 to run.
 
-`trell run app` prints the sanitized HTML on stdout and logs on stderr. It exits with 0 for a valid response, including a redirect, which it logs and does not print, and 1 otherwise. Images get the URLs `trell dev` would serve them at.
+`trell run app` prints the sanitized HTML on stdout and logs on stderr. It exits with 0 for a valid response, including a redirect, which it logs and does not print, and 1 otherwise. Images get the URLs `trell dev` would serve them at; pass `--dev-token <token>` to fill in the token a running `trell dev` printed, or the URLs hold `TOKEN`.
 
 `.trell/dev.toml`:
 

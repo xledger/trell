@@ -17,7 +17,8 @@ namespace Trell.Apps;
 /// The local web server behind <c>trell dev</c>. It serves each app at
 /// <c>/apps/&lt;token&gt;/&lt;name&gt;</c> the way a production host would: it runs
 /// <c>handleAppRequest</c>, sanitizes the HTML, adds the platform stylesheet, and sends the
-/// same security headers. It also serves the worker's public images at <c>/public/...</c>.
+/// same security headers. It also serves the worker's public images at
+/// <c>/public/&lt;token&gt;/...</c>.
 /// </summary>
 /// <remarks>
 /// The token is random for each run, and the server prints it at startup. Without it, any web
@@ -54,7 +55,7 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
         });
         app.Map("/", ctx => WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started."));
         app.Map("/apps/{**rest}", HandleApps);
-        app.MapGet("/public/{**path}", (HttpContext ctx, string? path) => ServePublic(ctx, path ?? ""));
+        app.MapGet("/public/{token}/{**path}", (HttpContext ctx, string token, string? path) => ServePublic(ctx, token, path ?? ""));
 
         await app.StartAsync(cancellationToken);
         Log.Information("trell dev: open http://localhost:{Port}/apps/{Token}/ to see your apps (Ctrl+C to stop)", port, Token);
@@ -63,6 +64,16 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
 
     internal static bool IsLoopbackHost(string host) =>
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host is "127.0.0.1" or "[::1]";
+
+    /// <summary>
+    /// The URL prefix of the public images that a server on <paramref name="origin"/> serves
+    /// with <paramref name="token"/>. It holds the token, so that other web pages cannot
+    /// even tell which images exist.
+    /// </summary>
+    public static string PublicUrl(string origin, string token) => $"{origin}/public/{token}/";
+
+    bool IsToken(string given) =>
+        CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(Token));
 
     [GeneratedRegex(@"\A/[A-Za-z0-9._~/%-]*\z")]
     private static partial Regex FormActionPathRegex();
@@ -84,7 +95,7 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
         var rest = rawPath["/apps/".Length..];
         var slash = rest.IndexOf('/');
         var given = slash < 0 ? rest : rest[..slash];
-        if (!CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(given), Encoding.UTF8.GetBytes(Token))) {
+        if (!IsToken(given)) {
             await WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started.");
             return;
         }
@@ -200,7 +211,7 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
             app,
             viewIds.GetOrAdd(app, _ => Guid.NewGuid().ToString())
         );
-        var publicUrl = origin + "/public/";
+        var publicUrl = PublicUrl(origin, Token);
         var reply = await runner.RunAsync(request, config.ViewerFor(app), env, publicUrl);
 
         // As in production: a form may post only to the page's own URL, and only when that URL
@@ -259,10 +270,14 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
         return form is null ? (400, null) : (200, form);
     }
 
-    async Task ServePublic(HttpContext ctx, string path) {
+    async Task ServePublic(HttpContext ctx, string token, string path) {
+        if (!IsToken(token)) {
+            ctx.Response.StatusCode = 404;
+            return;
+        }
         var file = runner.PublicFiles.Find(path, out var reason);
         if (file is null) {
-            Log.Warning("trell dev: not serving /public/{Path}: {Reason}", path, reason);
+            Log.Warning("trell dev: not serving public image {Path}: {Reason}", path, reason);
             ctx.Response.StatusCode = 404;
             return;
         }

@@ -41,6 +41,7 @@ public class DevServerTest : IAsyncLifetime {
 
     const string Token = "0123456789abcdef";
     const string Apps = "/apps/" + Token;
+    const string Public = "/public/" + Token;
 
     readonly string dir = Directory.CreateTempSubdirectory("trell_dev_server_").FullName;
     readonly CancellationTokenSource stop = new();
@@ -135,13 +136,13 @@ public class DevServerTest : IAsyncLifetime {
 
         var csp = response.Headers.GetValues("Content-Security-Policy").Single();
         Assert.StartsWith("sandbox allow-forms; default-src 'none'; script-src 'none';", csp);
-        Assert.Contains($"img-src http://localhost:{port}/public/;", csp);
+        Assert.Contains($"img-src http://localhost:{port}{Public}/;", csp);
         Assert.Contains($"form-action http://localhost:{port}{Apps}/hello/sub;", csp);
         Assert.Equal("no-store", response.Headers.CacheControl!.ToString());
         Assert.Equal("text/html; charset=utf-8", response.Content.Headers.ContentType!.ToString());
 
         Assert.Contains(".app-card {", body);
-        Assert.Contains($"<img src=\"http://localhost:{port}/public/logo.png\" alt=\"Logo\">", body);
+        Assert.Contains($"<img src=\"http://localhost:{port}{Public}/logo.png\" alt=\"Logo\">", body);
         Assert.DoesNotContain("alert", body);
 
         var seen = Seen(body);
@@ -232,17 +233,34 @@ public class DevServerTest : IAsyncLifetime {
 
     [Fact]
     public async Task ServesPublicImagesOnly() {
-        var logo = await client.GetAsync("/public/logo.png");
+        var logo = await client.GetAsync(Public + "/logo.png");
         Assert.Equal(HttpStatusCode.OK, logo.StatusCode);
         Assert.Equal("image/png", logo.Content.Headers.ContentType!.ToString());
         Assert.Equal("cross-origin", logo.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
         Assert.Equal("nosniff", logo.Headers.GetValues("X-Content-Type-Options").Single());
         Assert.Equal([0x89, 0x50, 0x4E, 0x47], await logo.Content.ReadAsByteArrayAsync());
 
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/public/notes.txt")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/public/huge.png")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/public/LOGO.png")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/public/missing.png")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(Public + "/notes.txt")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(Public + "/huge.png")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(Public + "/LOGO.png")).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(Public + "/missing.png")).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/public/logo.png")]
+    [InlineData("/public/0123456789abcdeX/logo.png")]
+    [InlineData("/public/0123456789abcde/logo.png")]
+    public async Task PublicImagesNeedTheToken(string url) {
+        Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(url)).StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/rel/")]
+    [InlineData("//evil.example/")]
+    [InlineData("file:///c/")]
+    [InlineData("logo/")]
+    public void ImageUrlsNeedAnAbsoluteHttpPrefix(string prefix) {
+        Assert.Throws<ArgumentException>(() => new AppRunner(Config).PublicFiles.ImageUrls(prefix));
     }
 
     [Fact]
@@ -363,11 +381,11 @@ public class DevServerTest : IAsyncLifetime {
     }
 
     [Theory]
-    [InlineData("/public/..%5Cworker.js")]
-    [InlineData("/public/%2e%2e/worker.js")]
-    [InlineData("/public/logo.png%00")]
-    [InlineData("/public/..%2Fworker.js")]
-    [InlineData("/public/sub/..%5C..%5Cworker.js")]
+    [InlineData(Public + "/..%5Cworker.js")]
+    [InlineData(Public + "/%2e%2e/worker.js")]
+    [InlineData(Public + "/logo.png%00")]
+    [InlineData(Public + "/..%2Fworker.js")]
+    [InlineData(Public + "/sub/..%5C..%5Cworker.js")]
     public async Task PublicFilesCannotBeReachedThroughEscapes(string url) {
         var response = await client.GetAsync(url);
         Assert.True(response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest, $"{url}: {response.StatusCode}");
@@ -377,7 +395,7 @@ public class DevServerTest : IAsyncLifetime {
     [Fact]
     public async Task ImageOverTheSizeLimitIsNotShown() {
         var runner = new AppRunner(Config);
-        var prefix = $"http://localhost:{port}/public/";
+        var prefix = $"http://localhost:{port}{Public}/";
         var urls = runner.PublicFiles.ImageUrls(prefix);
         Assert.Contains(prefix + "logo.png", urls);
         Assert.DoesNotContain(prefix + "huge.png", urls);
@@ -438,8 +456,15 @@ public class DevServerTest : IAsyncLifetime {
         Assert.Equal(0, code);
         var html = output.ToString();
         Assert.DoesNotContain("<script", html);
-        Assert.Contains($"<img src=\"http://localhost:{DevConfig.DefaultPort}/public/logo.png\"", html);
+        Assert.Contains($"<img src=\"http://localhost:{DevConfig.DefaultPort}/public/{RunCommand.DevTokenPlaceholder}/logo.png\"", html);
         Assert.Equal("Ada", Seen(html).GetProperty("request").GetProperty("form").GetProperty("name").GetString());
+
+        var withToken = new RunCommandSettings { HandlerFn = "app", App = "hello", DevToken = Token };
+        Assert.True(withToken.Validate().Successful);
+        var tokenOutput = new StringWriter();
+        Assert.Equal(0, await RunCommand.RunAppAsync(withToken, Config, [], dir, tokenOutput));
+        Assert.Contains($"<img src=\"http://localhost:{DevConfig.DefaultPort}{Public}/logo.png\"", tokenOutput.ToString());
+        Assert.False(new RunCommandSettings { HandlerFn = "app", App = "hello", DevToken = "a/b" }.Validate().Successful);
 
         var failing = new RunCommandSettings { HandlerFn = "app", App = "hello", AppPath = "boom" };
         Assert.True(failing.Validate().Successful);

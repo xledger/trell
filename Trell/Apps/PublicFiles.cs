@@ -80,8 +80,17 @@ sealed class PublicFiles(string codeDirectory, AppHtmlPolicy policy) {
         return paths;
     }
 
-    /// <summary>The URLs, under <paramref name="prefix"/>, of every image an app may show.</summary>
+    /// <summary>
+    /// The URLs, under <paramref name="prefix"/>, of every image an app may show. The prefix
+    /// must be an absolute http or https URL: the sanitizer keeps any src in this set, so a
+    /// relative prefix would let relative URLs through.
+    /// </summary>
     public HashSet<string> ImageUrls(string prefix) {
+        if (!Uri.TryCreate(prefix, UriKind.Absolute, out var uri)
+            || uri.Scheme is not ("http" or "https")
+            || !prefix.StartsWith(uri.Scheme + "://", StringComparison.OrdinalIgnoreCase)) {
+            throw new ArgumentException($"The public resources prefix must be an absolute http or https URL: {prefix}", nameof(prefix));
+        }
         var resources = new PublicResources(prefix, codeDirectory);
         return ImagePaths().Select(resources.Url).ToHashSet(StringComparer.Ordinal);
     }

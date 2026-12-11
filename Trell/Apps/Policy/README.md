@@ -36,7 +36,7 @@ The reference implementation is the OWASP Java HTML Sanitizer (`HtmlPolicyBuilde
   - `"pattern": "<regex>"` keeps the value when the whole value matches. Patterns use only syntax that most regex engines read the same way: character classes, `{m,n}`, `?`, `*`, `+`, `|`, and groups.
   - `"values": [...]` keeps the value when it is one of the listed values. With `"ignoreCase": true`, the comparison ignores the case of the ASCII letters A to Z only, and the kept value is written with those letters in lowercase.
   - `"classList": true` keeps the value, unchanged, when it holds at least one class and every class, split on HTML whitespace (space, tab, line feed, form feed, carriage return), is in `classes`. Otherwise the whole attribute goes.
-  - `"publicResource": true` keeps the value only when it is exactly, character for character, the URL of an image in the worker's public resources directory: the host's URL prefix followed by the file's path. Anything else, including the same URL with a query string or a different case, is removed. Only `http` and `https` URLs can match.
+  - `"publicResource": true` keeps the value only when it is exactly, character for character, the URL of an image in the worker's public resources directory: the host's URL prefix followed by the file's path. Anything else, including the same URL with a query string or a different case, is removed. The host's prefix must be an absolute `https:` or `http:` URL, so that only such URLs can match. An implementation that keeps any value in its set of URLs, as the reference does, would keep a relative or protocol-relative URL if the set held one.
 
   No two rules may cover the same attribute on the same element. A reader must refuse a file where they do. An attribute that no rule covers on its element is removed.
 - `publicResources` says which files in `.trell/resources/public` an app may show as images: those whose extension, compared in lowercase, is in `extensions`, and whose size is at most `maxBytes`. A `publicResource` URL must name one of these files.
@@ -100,7 +100,7 @@ The reference balances tags with its own rules. Trell builds the tree a browser 
 - A repeated attribute. The reference tries each copy until one passes; Trell reads only the first, as a browser does.
 - Elements the reference puts inside a `<select>` that a browser would not keep there. Trell leaves them outside the select.
 
-In each case Trell keeps less than the reference, never more. If Trell cannot produce output whose every element and attribute is allowed, or whose HTML parses into itself, it returns nothing.
+In each case Trell keeps no element or attribute that the reference removes. If Trell cannot produce output whose every element and attribute is allowed, or whose HTML parses into itself, it returns nothing.
 
 ## Changing the policy
 

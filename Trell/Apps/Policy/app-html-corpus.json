@@ -497,6 +497,13 @@
       "divergence": "The reference puts an option that is outside a select into a new <select>. Trell removes the option and its content."
     },
     {
+      "name": "option after an input inside a select",
+      "input": "<select><input name=a><option>x",
+      "expected": "<select></select><input name=\"a\" /><select><option>x</option></select>",
+      "trellOutput": "<select></select><input name=\"a\">",
+      "divergence": "A browser closes a select at an <input> inside it, so the option that follows is outside any select. The reference puts it into a new <select>. Trell removes the option and its content."
+    },
+    {
       "name": "table cell on its own",
       "input": "<td>x</td>",
       "expected": "<table><tbody><tr><td>x</td></tr></tbody></table>",
