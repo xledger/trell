@@ -17,7 +17,7 @@ namespace Trell.CliCommands;
 public class RunCommandSettings : CommandSettings {
     [
         CommandArgument(0, "<handler-fn>"),
-        Description("Worker handler to call: cron, request, or upload")
+        Description("Worker handler to call: cron, request, upload, or app")
     ]
     public string? HandlerFn { get; set; }
 
@@ -30,11 +30,65 @@ public class RunCommandSettings : CommandSettings {
     [CommandOption("-H|--header <header-value>"), Description("Adds a header to the request")]
     public string[]? Headers { get; set; }
 
+    [CommandOption("--app <name>"), Description("For app: the app name the handler sees in request.app")]
+    public string? App { get; set; }
+
+    [CommandOption("--method <method>"), Description("For app: GET (the default) or POST")]
+    public string? Method { get; set; }
+
+    [CommandOption("--path <path>"), Description("For app: the path under the app, such as orders/42")]
+    public string? AppPath { get; set; }
+
+    [CommandOption("--query <key=value>"), Description("For app: adds a query parameter")]
+    public string[]? Query { get; set; }
+
+    [CommandOption("--form <key=value>"), Description("For app: adds a form field to a POST")]
+    public string[]? Form { get; set; }
+
     public Dictionary<string, string>? ValidatedHeaders { get; private set; }
+
+    /// <summary>Splits each "key=value" at its first '='. Null when one has no '='.</summary>
+    internal static Dictionary<string, string>? KeyValues(string[]? pairs) {
+        var result = new Dictionary<string, string>();
+        foreach (var pair in pairs ?? []) {
+            var eq = pair.IndexOf('=');
+            if (eq <= 0) {
+                return null;
+            }
+            result[pair[..eq]] = pair[(eq + 1)..];
+        }
+        return result;
+    }
+
+    ValidationResult ValidateApp() {
+        if (App is null || !Apps.DevConfig.IsValidAppName(App)) {
+            return ValidationResult.Error(
+                "Running an app needs --app <name>, using letters, digits, '.', '_', '~', and '-'"
+            );
+        }
+        Method = (Method ?? "GET").ToUpperInvariant();
+        if (Method is not ("GET" or "POST")) {
+            return ValidationResult.Error("--method must be GET or POST");
+        }
+        if (Form is { Length: > 0 } && Method != "POST") {
+            return ValidationResult.Error("--form needs --method POST");
+        }
+        if (KeyValues(Form) is null || KeyValues(Query) is null) {
+            return ValidationResult.Error("--form and --query take key=value");
+        }
+        if (Apps.AppContract.SafeRedirectPath(AppPath ?? "") is null) {
+            return ValidationResult.Error(
+                "--path must be segments of letters, digits, '.', '_', '~', and '-' separated by '/'"
+            );
+        }
+        return ValidationResult.Success();
+    }
 
     public override ValidationResult Validate() {
         if (string.IsNullOrEmpty(HandlerFn)) {
             return ValidationResult.Error("A worker handler must be passed as an argument");
+        } else if (HandlerFn == "app") {
+            return ValidateApp();
         } else if (HandlerFn == "upload") {
             if (string.IsNullOrWhiteSpace(DataFile) || !File.Exists(Path.GetFullPath(DataFile))) {
                 return ValidationResult.Error(
@@ -115,6 +169,25 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         TrellConfig config,
         Dictionary<string, string> env
     ) {
+        settings.DataFile = settings.DataFile.Maybe(Path.GetFullPath);
+        var data = JsonSerializer.Serialize(new {
+            timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
+        });
+        return new Rpc.ServerWorkOrder {
+            WorkOrder = LocalWorkOrder(config, env, GetFunction(settings), data),
+        };
+    }
+
+    /// <summary>
+    /// A work order that runs <paramref name="function"/> in worker.js in the current directory,
+    /// as the local commands do: env from .env, every database in data/shared granted.
+    /// </summary>
+    internal static Rpc.WorkOrder LocalWorkOrder(
+        TrellConfig config,
+        Dictionary<string, string> env,
+        Rpc.Function function,
+        string data
+    ) {
         // Makes all paths relative to worker root and sanitizes paths for TrellPath's use.
         var rootDir = Path.GetFullPath(config.Storage.Path);
 
@@ -140,32 +213,24 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         var codePath = config.Storage.Path;
         var fileName = "worker.js";
 
-        settings.DataFile = settings.DataFile.Maybe(Path.GetFullPath);
-
-        return new Rpc.ServerWorkOrder {
-            WorkOrder = new() {
-                User = new() {
-                    Data = new() {
-                        Associations = {
-                            new Rpc.Association() { Key = "name", String = Environment.UserName, },
-                        },
+        return new Rpc.WorkOrder {
+            User = new() {
+                Data = new() {
+                    Associations = {
+                        new Rpc.Association() { Key = "name", String = Environment.UserName, },
                     },
                 },
-                Workload = new() {
-                    Function = GetFunction(settings),
-                    Data = new() {
-                        Text = JsonSerializer.Serialize(new {
-                            timestamp = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(),
-                        }),
-                    },
-                    Env = new() { Text = JsonSerializer.Serialize(env) },
-                    CodePath = codePath,
-                    DataPath = dataPath,
-                    WorkerFilename = fileName,
-                },
-                SharedDatabases = { sharedDbs },
-                SharedDatabasesPath = relativeSharedDbDir,
             },
+            Workload = new() {
+                Function = function,
+                Data = new() { Text = data },
+                Env = new() { Text = JsonSerializer.Serialize(env) },
+                CodePath = codePath,
+                DataPath = dataPath,
+                WorkerFilename = fileName,
+            },
+            SharedDatabases = { sharedDbs },
+            SharedDatabasesPath = relativeSharedDbDir,
         };
     }
 
@@ -229,7 +294,53 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         };
     }
 
-    static Dictionary<string, string> LoadEnv(string path) {
+    /// <summary>
+    /// Runs handleAppRequest once and writes the sanitized HTML to <paramref name="output"/>.
+    /// Returns 0 when the handler returns a valid response, else 1. Images get the URLs that
+    /// trell dev would serve them at.
+    /// </summary>
+    internal static async Task<int> RunAppAsync(
+        RunCommandSettings settings,
+        TrellConfig config,
+        Dictionary<string, string> env,
+        string directory,
+        TextWriter output
+    ) {
+        var devConfig = Apps.DevConfig.Load(directory);
+        var runner = new Apps.AppRunner(config);
+        var request = new Apps.AppContract.Request(
+            settings.Method ?? "GET",
+            settings.AppPath ?? "",
+            RunCommandSettings.KeyValues(settings.Query)!,
+            RunCommandSettings.KeyValues(settings.Form)!,
+            settings.App!,
+            Guid.NewGuid().ToString()
+        );
+        var publicUrl = $"http://localhost:{devConfig.Port}/public/";
+        var reply = await runner.RunAsync(request, devConfig.ViewerFor(settings.App!), env, publicUrl);
+        switch (reply) {
+            case Apps.AppRunner.Page page:
+                foreach (var removal in page.Removals) {
+                    Log.Warning("Sanitizer removed {Removal}", removal);
+                }
+                Log.Information("Status {Status}", page.Status);
+                await output.WriteLineAsync(page.Body);
+                return 0;
+            case Apps.AppRunner.Redirect redirect:
+                Log.Information(
+                    "Redirect to {Path}",
+                    redirect.Path == "" ? "the current URL" : redirect.Path
+                );
+                return 0;
+            case Apps.AppRunner.Failure failure:
+                Log.Error("{Title}. {Detail}", failure.Title, failure.Detail);
+                return 1;
+            default:
+                return 1;
+        }
+    }
+
+    internal static Dictionary<string, string> LoadEnv(string path) {
         path = Path.GetFullPath(path);
         if (!File.Exists(path)) {
             return [];
@@ -250,9 +361,13 @@ public class RunCommand : AsyncCommand<RunCommandSettings> {
         CancellationToken cancellationToken
     ) {
         settings.Validate();
-        App.BootstrapLogger(null);
+        App.BootstrapLogger(null, toStandardError: settings.HandlerFn == "app");
         var config = TrellConfig.LoadToml("Trell.toml");
         var env = LoadEnv(".env");
+
+        if (settings.HandlerFn == "app") {
+            return await RunAppAsync(settings, config, env, Directory.GetCurrentDirectory(), Console.Out);
+        }
 
         var extensionContainer = TrellSetup.ExtensionContainer(config);
         var runtimeWrapper = new RuntimeWrapper(extensionContainer, config.ToRuntimeConfig());
