@@ -34,11 +34,12 @@ export default { onCronTrigger, onRequest, onUpload };
 Trell passes each handler a single `context` object. Trell builds it like this:
 
 ```js
-{ ...data, <argument>: value, env }
+{ ...data, <argument>: value, env, publicUrl }
 ```
 
-- `data` is the JSON object from the work order's `data` field, spread at the top level. The local CLI sends `{ timestamp: "<unix seconds, as a string>" }`. A data key named `env` or the same as the argument name is overwritten, so avoid those keys.
+- `data` is the JSON object from the work order's `data` field, spread at the top level. The local CLI sends `{ timestamp: "<unix seconds, as a string>" }`. A data key named `env`, `publicUrl`, or the same as the argument name is overwritten, so avoid those keys.
 - `env` is the JSON object from the work order's `env` field: secrets and settings. `trell run` fills it from `.env`; `trell run-file` sends `{}`.
+- `publicUrl(path)` returns the URL of a file in the worker's public resources directory. See "Public files" below.
 - The argument depends on which handler Trell calls:
 
 | Handler | Argument | Shape |
@@ -144,6 +145,21 @@ Three facts cause most SQLite bugs in workers:
 Database names may contain only lowercase letters, digits, and `_`. Each database is capped in size (1024 pages, 4 MiB at the default page size, unless the host configures otherwise), and writes fail with a "database or disk is full" error past the cap. `ATTACH` is refused, and only an allowlist of `PRAGMA`s runs (`cache_size`, for one, is refused).
 
 A worker can also open shared databases named `shared/<name>`, which belong to the user rather than the worker. The work order must list each one; `trell run` grants every `data/shared/*.db` file. Transactions, `queryOne`, and the full API are in `references/runtime-api.md`.
+
+## Public files
+
+Put files that a browser should load straight from the host, such as images, in `.trell/resources/public/` in the worker's code directory. When the host serves that directory, it sends its URL prefix in the work order, and `context.publicUrl(path)` returns the URL of one file:
+
+```js
+// .trell/resources/public/img/logo.png
+const src = context.publicUrl('img/logo.png');   // "<prefix>img/logo.png"
+return `<img src="${src}" alt="Logo">`;
+```
+
+- The path is relative to `.trell/resources/public` and follows the rules for file names in "Modules and files": letters, digits, `_`, `-`, `.`, and `/` only, no leading `/`, no `..` or `.` segments, no segment that starts or ends with `.`, and the case must match the file on disk. A path with a space, `\`, `?`, `#`, or `%` is refused.
+- `publicUrl` checks that the file exists. It throws an `Error` starting with `context.publicUrl:` when the path breaks a rule, when the file is missing, or when the work order has no prefix, and a `TypeError` when the path is not a string.
+- `trell run` and `trell run-file` send no prefix, so `publicUrl` throws there. Catch the error if a handler should still run locally.
+- The host decides whether to serve the files and which file types and sizes it accepts. Anyone with a URL can fetch the file, so put nothing secret there.
 
 ## Time limits
 
