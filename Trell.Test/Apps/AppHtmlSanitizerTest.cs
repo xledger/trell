@@ -14,9 +14,61 @@ public class AppHtmlSanitizerTest {
         );
         var removed = result.Removals.Select(r => r.ToString()).ToList();
         Assert.Contains(removed, r => r.StartsWith("<script>") && r.Contains("removed with its content"));
-        Assert.Contains(removed, r => r.StartsWith("class=\"nope\" on <p>") && r.Contains("not a platform class"));
-        Assert.Contains(removed, r => r.StartsWith("onclick=\"y\" on <p>"));
+        Assert.Contains(removed, r => r.StartsWith("class on <p>") && r.Contains("not a platform class"));
+        Assert.Contains(removed, r => r.StartsWith("onclick on <p>"));
         Assert.Contains(removed, r => r.StartsWith("<a>") && r.Contains("content was kept"));
+    }
+
+    [Fact]
+    public void ReportsNoAttributeValues() {
+        // Removals go to the log, and a value can hold form input or a secret.
+        var result = sanitizer.Sanitize(
+            "<p class=\"app-text secret-class\" title=\"secret-title\" id=\"9secret\">t</p>"
+                + "<img src=\"https://example.com/secret.png\" alt=\"a\">",
+            _ => false
+        );
+        Assert.NotEmpty(result.Removals);
+        Assert.All(result.Removals, r => Assert.DoesNotContain("secret", r.ToString()));
+    }
+
+    static string Nested(int depth, string inner) =>
+        string.Concat(Enumerable.Repeat("<div>", depth)) + inner + string.Concat(Enumerable.Repeat("</div>", depth));
+
+    [Fact]
+    public void KeepsAFormControlInsideTheMostNestedElementAllowed() {
+        var result = sanitizer.Sanitize(Nested(AppHtmlSanitizer.MaxNesting - 1, "<input name=\"a\">"), _ => false);
+        Assert.Equal(Nested(AppHtmlSanitizer.MaxNesting - 1, "<input name=\"a\">"), result.Html);
+    }
+
+    [Theory]
+    [InlineData(AppHtmlSanitizer.MaxNesting + 1)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(300)]
+    public void RemovesElementsNestedTooDeeplyAndKeepsTheirText(int depth) {
+        // The reference removes a form control inside 256 divs or more. Trell removes every
+        // element inside MaxNesting or more, so the field cannot show in trell dev and then
+        // vanish on the host.
+        var result = sanitizer.Sanitize(Nested(depth, "<input name=\"a\">x"), _ => false);
+        Assert.Equal(Nested(AppHtmlSanitizer.MaxNesting, "x"), result.Html);
+        Assert.Contains(result.Removals, r => r.What == "<div>" && r.Reason.Contains("nested inside " + AppHtmlSanitizer.MaxNesting));
+        Assert.Contains(result.Removals, r => r.What == "<input>");
+    }
+
+    [Fact]
+    public void CountsOnlyElementsThatAreOpen() {
+        // Closed siblings do not add to the depth.
+        var html = string.Concat(Enumerable.Repeat("<div><p>a</p></div>", 300)) + "<input name=\"a\">";
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.EndsWith("<input name=\"a\">", result.Html);
+    }
+
+    [Fact]
+    public void CountsOnlyKeptElements() {
+        // Removed elements are not in the output, so they do not count.
+        var html = string.Concat(Enumerable.Repeat("<section>", 300)) + "<input name=\"a\">";
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.Equal("<input name=\"a\">", result.Html);
     }
 
     [Fact]

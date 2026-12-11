@@ -41,7 +41,7 @@ The host keeps only what this list names. Everything else is removed; a removed 
 - `type` on `input`: `text number email tel date checkbox radio hidden submit search` (never `password` or `file`). `type` on `button`: `submit reset`. `method` on `form`: `get post`.
 - `required disabled readonly multiple checked selected` on form elements, with any value. One written without a value, as in `<input checked>`, comes out as `checked="checked"`.
 - `maxlength min max step rows cols size` on `input textarea select`, and `colspan rowspan` on `td th`: digits only.
-- `img` with `src`, `alt`, `width`, `height` (digits), and `class`. `src` must be exactly a URL that `context.publicUrl(path)` returned for a `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, or `.svg` file of at most 2 MB in `.trell/resources/public`. Otherwise the whole `<img>` goes.
+- `img` with `src`, `alt`, `width`, `height` (digits), and `class`. `src` must be exactly a URL that `context.publicUrl(path)` returned for a `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, or `.svg` file of at most 2 MB in `.trell/resources/public`. Otherwise the whole `<img>` goes. Keep the directory small: with more than 10,000 images in it, `trell dev` shows none, and a host may drop some.
 
 There is no `href`, `action`, `formaction`, `target`, `style`, or event handler attribute. A form posts to the page it is on, and the handler decides what to show from `request.path`, `request.query`, and `request.form`. Navigate between pages with a GET form, or with a redirect after a POST.
 
@@ -57,7 +57,7 @@ trell run app --app hello                          # prints the sanitized HTML
 trell run app --app hello --method POST --form name=Ada --query tab=2 --path orders/42
 ```
 
-`trell dev` runs the handler for each request as a host would, with the same sanitizer, stylesheet, headers, form handling, and redirects, and serves `.trell/resources/public` at `/public/<token>/`. Every app and image URL holds a random token that the server prints at startup and changes on every run; requests without it get a 404. An app's root URL has no trailing slash. It logs a warning for every element and attribute the sanitizer removed; read those logs when something does not show up. It shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again on every request. Each run may take 5 seconds to load and 10 to run.
+`trell dev` runs the handler for each request as a host would, with the same sanitizer, stylesheet, headers, form handling, and redirects, and serves `.trell/resources/public` at `/public/<token>/`. Every app and image URL holds a random token that the server prints at startup and changes on every run; requests without it get a 404. An app's root URL has no trailing slash. It logs a warning for every element and attribute the sanitizer removed, without attribute values; read those logs when something does not show up. It shows a handler's error on the page. It reads `worker.js`, `.env`, and `.trell/dev.toml` again on every request. Each run may take 5 seconds to load and 10 to run.
 
 `trell run app` prints the sanitized HTML on stdout and logs on stderr. It exits with 0 for a valid response, including a redirect, which it logs and does not print, and 1 otherwise. Images get the URLs `trell dev` would serve them at; pass `--dev-token <token>` to fill in the token a running `trell dev` printed, or the URLs hold `TOKEN`.
 

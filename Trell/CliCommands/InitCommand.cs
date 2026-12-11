@@ -45,7 +45,21 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
 
         var devConfigFilePath = Path.GetFullPath(Apps.DevConfig.FilePath, currentDir);
         var logoFilePath = Path.GetFullPath(".trell/resources/public/logo.svg", currentDir);
-        var appFilesExist = settings.App && (File.Exists(devConfigFilePath) || File.Exists(logoFilePath));
+        var devConfigAlreadyExists = settings.App && File.Exists(devConfigFilePath);
+        var logoAlreadyExists = settings.App && File.Exists(logoFilePath);
+        var appFilesExist = devConfigAlreadyExists || logoAlreadyExists;
+
+        var dataDir = Path.GetFullPath("data", currentDir);
+        List<string> outputs = [configFilePath, workerFilePath, gitignoreFilePath, envFilePath, dataDir];
+        if (settings.App) {
+            outputs.AddRange([devConfigFilePath, logoFilePath]);
+        }
+        if (FindLink(currentDir, outputs) is { } link) {
+            AnsiConsole.WriteLine(
+                $"Not initializing: {link} is a link. trell init writes only to plain files and directories, so that it cannot write outside {currentDir}."
+            );
+            return 1;
+        }
 
         if (configAlreadyExists || workerAlreadyExists || gitignoreAlreadyExists || envAlreadyExists || appFilesExist) {
             var shouldClobber = AnsiConsole.Prompt(
@@ -64,8 +78,9 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
             }
         }
 
-        await File.WriteAllTextAsync(
+        await WriteAsync(
             configFilePath,
+            configAlreadyExists,
             $$"""
             socket = "server.sock"
             # To accept gRPC requests over TCP too, set a "host:port". The gRPC API has no
@@ -91,27 +106,27 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
             configAlreadyExists ? $"Overwrote {configFilePath}" : $"Created {configFilePath}"
         );
 
-        var dataDir = Path.GetFullPath("data", currentDir);
         if (!Directory.Exists(dataDir)) {
             Directory.CreateDirectory(dataDir);
             AnsiConsole.WriteLine($"Created {dataDir}");
         }
 
-        await File.WriteAllTextAsync(workerFilePath, settings.App ? AppWorkerJs : WorkerJs);
+        await WriteAsync(workerFilePath, workerAlreadyExists, settings.App ? AppWorkerJs : WorkerJs);
         AnsiConsole.WriteLine(
             workerAlreadyExists ? $"Overwrote {workerFilePath}" : $"Created {workerFilePath}"
         );
 
         if (settings.App) {
             Directory.CreateDirectory(Path.GetDirectoryName(logoFilePath)!);
-            await File.WriteAllTextAsync(devConfigFilePath, DevToml);
+            await WriteAsync(devConfigFilePath, devConfigAlreadyExists, DevToml);
             AnsiConsole.WriteLine($"Wrote {devConfigFilePath}");
-            await File.WriteAllTextAsync(logoFilePath, LogoSvg);
+            await WriteAsync(logoFilePath, logoAlreadyExists, LogoSvg);
             AnsiConsole.WriteLine($"Wrote {logoFilePath}");
         }
 
-        await File.WriteAllTextAsync(
+        await WriteAsync(
             gitignoreFilePath,
+            gitignoreAlreadyExists,
             """
             *.sock
             *.env
@@ -125,8 +140,9 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
                 : $"Created {gitignoreFilePath}"
         );
 
-        await File.WriteAllTextAsync(
+        await WriteAsync(
             envFilePath,
+            envAlreadyExists,
             """
             # Place any environment variables/secrets in this file for worker development.
             # KEY="..."
@@ -152,6 +168,40 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
                 """);
         }
         return 0;
+    }
+
+    /// <summary>
+    /// The first of <paramref name="paths"/>, or of the directories between
+    /// <paramref name="root"/> and them, that exists and is a symbolic link, junction, or other
+    /// reparse point; or null when there is none. <paramref name="root"/> itself may be a link.
+    /// </summary>
+    internal static string? FindLink(string root, IEnumerable<string> paths) {
+        root = Path.GetFullPath(root);
+        foreach (var path in paths) {
+            var current = root;
+            var relative = Path.GetRelativePath(root, Path.GetFullPath(path, root));
+            foreach (var segment in relative.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) {
+                current = Path.Join(current, segment);
+                var info = new FileInfo(current);
+                // Attributes is -1 for a path that does not exist. A link whose target is
+                // missing still has its own attributes.
+                if ((int)info.Attributes != -1 && info.Attributes.HasFlag(FileAttributes.ReparsePoint)) {
+                    return current;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Writes <paramref name="content"/> to <paramref name="path"/>. Replaces the file only
+    /// when <paramref name="overwrite"/> is true, because the user agreed to that; otherwise
+    /// it fails if a file appeared there since the check.
+    /// </summary>
+    static async Task WriteAsync(string path, bool overwrite, string content) {
+        await using var stream = new FileStream(path, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
+        await using var writer = new StreamWriter(stream);
+        await writer.WriteAsync(content);
     }
 
     internal const string WorkerJs = """

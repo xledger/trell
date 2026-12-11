@@ -100,6 +100,23 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     static readonly char[] HtmlWhitespace = [' ', '\t', '\n', '\f', '\r'];
 
     /// <summary>
+    /// Step 1 removes the start tag of an element that has this many kept elements or more open
+    /// around it, and keeps its content. The reference removes elements with 256 or more open
+    /// around them, but it counts elements that it adds itself, such as a &lt;tbody&gt; or a
+    /// list around an item, so its count can be up to twice Trell's. Half its limit keeps
+    /// Trell from showing an element that the reference removes.
+    /// </summary>
+    internal const int MaxNesting = 128;
+
+    /// <summary>
+    /// How deep the tree from step 2 may be, counting an element of the body as 1. The tree
+    /// builder can open more elements than step 1 kept, for example when it reopens formatting
+    /// elements, so step 3 checks the depth again and returns nothing when an element is
+    /// nested as deep as those the reference removes.
+    /// </summary>
+    internal const int MaxTreeDepth = 256;
+
+    /// <summary>
     /// Sanitizes <paramref name="html"/>. An &lt;img&gt; keeps its src only when
     /// <paramref name="isPublicResourceUrl"/> returns true for the exact value.
     /// </summary>
@@ -120,7 +137,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             current = next;
         }
 
-        var problem = output is null ? "the output changes each time it is parsed" : Check(body, isPublicResourceUrl);
+        var problem = output is null ? "the output changes each time it is parsed" : Check(body, isPublicResourceUrl, 1);
         if (problem is not null) {
             removals.Add(new("the whole page", $"removed because the sanitizer could not vouch for its output: {problem}"));
             return new("", removals);
@@ -161,6 +178,8 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         public int TextRemovers { get; private set; }
         /// <summary>Orphans open.</summary>
         public int Orphans { get; private set; }
+        /// <summary>Kept elements open.</summary>
+        public int Kept { get; private set; }
         /// <summary>How many times html, head, or body closed every kept element.</summary>
         public int Resets { get; private set; }
 
@@ -176,6 +195,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                 headings.Push(e);
             }
             if (e.Kept) {
+                Kept++;
                 kept.Push(e);
                 if (e.Name != "form") {
                     keptNotForm.Push(e);
@@ -200,7 +220,9 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         public void Remove(OpenElement e) {
             list.Remove(e.Node!);
             e.Node = null;
-            if (!e.Kept && TextRemovedWith.Contains(e.Name)) {
+            if (e.Kept) {
+                Kept--;
+            } else if (TextRemovedWith.Contains(e.Name)) {
                 TextRemovers--;
             }
             if (e.Orphan) {
@@ -347,6 +369,9 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     } else if (orphan) {
                         removals.Add(new($"<{name}>", "outside the element it belongs in; removed with its content"));
                         kept = false;
+                    } else if (open.Kept >= MaxNesting && policy.Elements.Contains(name)) {
+                        removals.Add(new($"<{name}>", $"nested inside {MaxNesting} or more elements; its content was kept"));
+                        kept = false;
                     } else {
                         kept = WriteStartTag(tag, html, isPublicResourceUrl, removals, output);
                     }
@@ -452,7 +477,9 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             var value = HasValue(source, attr) ? attr.Value : attr.Name;
             var kept = Judge(name, attr.Name, value, isPublicResourceUrl, out var reason);
             if (kept is null) {
-                removals.Add(new($"{attr.Name}=\"{Shorten(value)}\" on <{name}>", reason!));
+                // Without the value: it can hold form input or a secret from the environment, and
+                // the removals go to the log.
+                removals.Add(new($"{attr.Name} on <{name}>", reason!));
             } else {
                 attributes.Add((attr.Name, kept));
             }
@@ -570,11 +597,10 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     reason = "empty class";
                     return null;
                 }
-                var unknown = tokens.FirstOrDefault(t => !policy.Classes.Contains(t));
-                if (unknown is null) {
+                if (tokens.All(policy.Classes.Contains)) {
                     return value;
                 }
-                reason = $"class \"{unknown}\" is not a platform class";
+                reason = "holds a class that is not a platform class";
                 return null;
             }
             case AppHtmlPolicy.RuleKind.PublicResource:
@@ -615,13 +641,16 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     }
 
     /// <summary>Step 3: what in the tree the policy does not allow, or null when nothing.</summary>
-    string? Check(INode node, Func<string, bool> isPublicResourceUrl) {
+    string? Check(INode node, Func<string, bool> isPublicResourceUrl, int depth) {
         foreach (var child in node.ChildNodes) {
             switch (child) {
                 case IText:
                     break;
                 case IElement e: {
                     var name = e.LocalName;
+                    if (depth > MaxTreeDepth) {
+                        return $"elements are nested more than {MaxTreeDepth} deep";
+                    }
                     if (e.NamespaceUri != NamespaceNames.HtmlUri || !policy.Elements.Contains(name)) {
                         return $"<{name}> is not allowed";
                     }
@@ -638,7 +667,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     if (e.Attributes.Length == 0 && policy.RemoveWithoutAttributes.Contains(name)) {
                         return $"<{name}> has no attributes";
                     }
-                    if (Check(e, isPublicResourceUrl) is { } inner) {
+                    if (Check(e, isPublicResourceUrl, depth + 1) is { } inner) {
                         return inner;
                     }
                     break;
@@ -649,6 +678,4 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         }
         return null;
     }
-
-    static string Shorten(string s) => s.Length <= 60 ? s : s[..57] + "...";
 }

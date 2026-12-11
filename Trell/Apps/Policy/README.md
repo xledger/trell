@@ -99,6 +99,7 @@ The reference balances tags with its own rules. Trell builds the tree a browser 
 - Misnested tags, such as `<b><p>x</b>y</p>`. Each side nests them its own way.
 - A repeated attribute. The reference tries each copy until one passes; Trell reads only the first, as a browser does.
 - Elements the reference puts inside a `<select>` that a browser would not keep there. Trell leaves them outside the select.
+- Deep nesting. The reference removes an element that has 256 or more elements open around it, counting the parents it builds itself, and keeps its content. Trell removes an allowed element that has 128 or more kept elements open around it, keeping its content, because the reference's count can be up to twice Trell's. If the tree that Trell builds still has an element nested more than 256 deep, Trell returns nothing.
 
 In each case Trell keeps no element or attribute that the reference removes. If Trell cannot produce output whose every element and attribute is allowed, or whose HTML parses into itself, it returns nothing.
 

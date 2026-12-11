@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Serilog;
@@ -39,15 +40,46 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
     internal TimeSpan BodyReadTimeout { get; init; } = TimeSpan.FromSeconds(5);
 
     public async Task RunAsync(int port, CancellationToken cancellationToken) {
-        var builder = WebApplication.CreateSlimBuilder();
+        await using var app = Build(port);
+        await app.StartAsync(cancellationToken);
+        Log.Information("trell dev: open http://localhost:{Port}/apps/{Token}/ to see your apps (Ctrl+C to stop)", port, Token);
+        await app.WaitForShutdownAsync(cancellationToken);
+    }
+
+    /// <summary>
+    /// Builds the server. It listens on <paramref name="port"/> of the loopback addresses
+    /// and nowhere else.
+    /// </summary>
+    /// <remarks>
+    /// The builder reads appsettings.json from <paramref name="contentRoot"/> (by default the
+    /// current directory, which is the worker's), and ASPNETCORE_ and DOTNET_ environment
+    /// variables. Settings there, such as <c>urls</c>, <c>http_ports</c>, or a <c>Kestrel</c>
+    /// section, could add a listener on another address, and the handler would then run with
+    /// the secrets in <c>.env</c> for anyone who can reach that address and learns the token.
+    /// So the server drops all of that configuration and takes none from anywhere.
+    /// </remarks>
+    internal WebApplication Build(int port, string? contentRoot = null) {
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = contentRoot });
+        builder.Configuration.Sources.Clear();
+        builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?> {
+            [WebHostDefaults.ServerUrlsKey] = "",
+            [WebHostDefaults.HttpPortsKey] = "",
+            [WebHostDefaults.HttpsPortsKey] = "",
+            [WebHostDefaults.PreferHostingUrlsKey] = "false",
+        });
         builder.Logging.ClearProviders();
-        builder.WebHost.ConfigureKestrel(options => options.ListenLocalhost(port));
+        builder.WebHost.ConfigureKestrel(options => {
+            // Replaces the Kestrel section of the configuration, which the default setup binds.
+            options.Configure(new ConfigurationBuilder().Build(), reloadOnChange: false);
+            options.ListenLocalhost(port);
+        });
         var app = builder.Build();
 
         app.Use(async (ctx, next) => {
             // Only loopback host names, so that a web page cannot reach this server through
-            // a DNS name that it points at 127.0.0.1.
-            if (!IsLoopbackHost(ctx.Request.Host.Host)) {
+            // a DNS name that it points at 127.0.0.1. And only loopback peers, in case a
+            // listener on another address appears all the same.
+            if (!IsLoopbackHost(ctx.Request.Host.Host) || !IsLoopbackPeer(ctx.Connection.RemoteIpAddress)) {
                 ctx.Response.StatusCode = 403;
                 return;
             }
@@ -56,11 +88,11 @@ sealed partial class DevServer(AppRunner runner, string directory, string? token
         app.Map("/", ctx => WriteMessage(ctx, 404, "Nothing here", "Open the address that trell dev printed when it started."));
         app.Map("/apps/{**rest}", HandleApps);
         app.MapGet("/public/{token}/{**path}", (HttpContext ctx, string token, string? path) => ServePublic(ctx, token, path ?? ""));
-
-        await app.StartAsync(cancellationToken);
-        Log.Information("trell dev: open http://localhost:{Port}/apps/{Token}/ to see your apps (Ctrl+C to stop)", port, Token);
-        await app.WaitForShutdownAsync(cancellationToken);
+        return app;
     }
+
+    internal static bool IsLoopbackPeer(IPAddress? address) =>
+        address is not null && IPAddress.IsLoopback(address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address);
 
     internal static bool IsLoopbackHost(string host) =>
         host.Equals("localhost", StringComparison.OrdinalIgnoreCase) || host is "127.0.0.1" or "[::1]";

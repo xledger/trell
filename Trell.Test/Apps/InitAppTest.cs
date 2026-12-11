@@ -47,4 +47,59 @@ public class InitAppTest : IDisposable {
         Assert.Contains("<img src=\"http://localhost:7070/public/logo.svg\"", page.Body);
         Assert.Contains("<form method=\"post\" class=\"app-stack\">", page.Body);
     }
+
+    static bool TryCreateDirectoryLink(string link, string target) {
+        try {
+            Directory.CreateSymbolicLink(link, target);
+            return true;
+        } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+            // Creating links needs a privilege this machine does not grant.
+            return false;
+        }
+    }
+
+    [Fact]
+    public void FindLinkFindsALinkedAncestorOfAFileThatDoesNotExist() {
+        var project = Directory.CreateTempSubdirectory("trell_init_link_").FullName;
+        var outside = Directory.CreateTempSubdirectory("trell_init_outside_").FullName;
+        try {
+            if (!TryCreateDirectoryLink(Path.Join(project, ".trell"), outside)) {
+                return;
+            }
+            var devToml = Path.Join(project, DevConfig.FilePath);
+            Assert.False(File.Exists(devToml));
+            Assert.Equal(Path.Join(project, ".trell"), InitCommand.FindLink(project, [Path.Join(project, "worker.js"), devToml]));
+            Assert.Empty(Directory.GetFileSystemEntries(outside));
+        } finally {
+            Directory.Delete(project, true);
+            Directory.Delete(outside, true);
+        }
+    }
+
+    [Fact]
+    public void FindLinkFindsALinkedFile() {
+        var project = Directory.CreateTempSubdirectory("trell_init_link_").FullName;
+        try {
+            var target = Path.Join(project, "target.js");
+            File.WriteAllText(target, "");
+            try {
+                File.CreateSymbolicLink(Path.Join(project, "worker.js"), target);
+            } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+                return;
+            }
+            Assert.Equal(Path.Join(project, "worker.js"), InitCommand.FindLink(project, [Path.Join(project, "worker.js")]));
+        } finally {
+            Directory.Delete(project, true);
+        }
+    }
+
+    [Fact]
+    public void FindLinkFindsNothingInPlainDirectories() {
+        Assert.Null(InitCommand.FindLink(dir, [
+            Path.Join(dir, "worker.js"),
+            Path.Join(dir, DevConfig.FilePath),
+            Path.Join(dir, ".trell", "resources", "public", "logo.svg"),
+            Path.Join(dir, "missing", "deeper", "file.txt"),
+        ]));
+    }
 }
