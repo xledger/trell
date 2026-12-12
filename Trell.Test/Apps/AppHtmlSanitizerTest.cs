@@ -55,6 +55,19 @@ public class AppHtmlSanitizerTest {
         Assert.Contains(result.Removals, r => r.What == "<input>");
     }
 
+    [Theory]
+    [InlineData(300)]
+    [InlineData(100_000)]
+    public void RejectsMisnestedWrappersThatLeaveTooManyElementsOpen(int pairs) {
+        // Closing the removed <section> closes the kept <div> for step 1 without an end tag,
+        // so the parsed tree nests every <div>. The depth check runs before any recursive
+        // walk, so a very deep tree is rejected without exhausting the stack.
+        var html = string.Concat(Enumerable.Repeat("<section><div></section>", pairs)) + "x";
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.Equal("", result.Html);
+        Assert.Contains(result.Removals, r => r.What == "the whole page" && r.Reason.Contains("nested more than " + AppHtmlSanitizer.MaxTreeDepth));
+    }
+
     [Fact]
     public void CountsOnlyElementsThatAreOpen() {
         // Closed siblings do not add to the depth.

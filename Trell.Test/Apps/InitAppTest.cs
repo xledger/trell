@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Runtime.InteropServices;
 using Microsoft.Data.Sqlite;
 using Trell.Apps;
 using Trell.CliCommands;
@@ -101,5 +102,54 @@ public class InitAppTest : IDisposable {
             Path.Join(dir, ".trell", "resources", "public", "logo.svg"),
             Path.Join(dir, "missing", "deeper", "file.txt"),
         ]));
+    }
+
+    [DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern bool CreateHardLinkWindows(string link, string target, IntPtr securityAttributes);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    static extern int CreateHardLinkUnix(string target, string link);
+
+    static bool TryCreateHardLink(string link, string target) {
+        try {
+            return OperatingSystem.IsWindows()
+                ? CreateHardLinkWindows(link, target, IntPtr.Zero)
+                : CreateHardLinkUnix(target, link) == 0;
+        } catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) {
+            return false;
+        }
+    }
+
+    [Fact]
+    public async Task WriteReplacesAHardLinkedFileWithoutChangingItsOtherName() {
+        var project = Directory.CreateTempSubdirectory("trell_init_hardlink_").FullName;
+        try {
+            var other = Path.Join(project, "other.txt");
+            var worker = Path.Join(project, "worker.js");
+            File.WriteAllText(other, "outside");
+            if (!TryCreateHardLink(worker, other)) {
+                return;
+            }
+            await InitCommand.WriteAsync(worker, true, "new");
+            Assert.Equal("new", File.ReadAllText(worker));
+            Assert.Equal("outside", File.ReadAllText(other));
+            Assert.Equal(["other.txt", "worker.js"], Directory.GetFiles(project).Select(Path.GetFileName).Order());
+        } finally {
+            Directory.Delete(project, true);
+        }
+    }
+
+    [Fact]
+    public async Task WriteWithoutOverwriteLeavesAFileThatAppearedAlone() {
+        var project = Directory.CreateTempSubdirectory("trell_init_write_").FullName;
+        try {
+            var worker = Path.Join(project, "worker.js");
+            File.WriteAllText(worker, "theirs");
+            await Assert.ThrowsAsync<IOException>(() => InitCommand.WriteAsync(worker, false, "new"));
+            Assert.Equal("theirs", File.ReadAllText(worker));
+            Assert.Equal(["worker.js"], Directory.GetFiles(project).Select(Path.GetFileName));
+        } finally {
+            Directory.Delete(project, true);
+        }
     }
 }

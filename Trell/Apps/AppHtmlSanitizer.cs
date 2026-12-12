@@ -111,8 +111,10 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// <summary>
     /// How deep the tree from step 2 may be, counting an element of the body as 1. The tree
     /// builder can open more elements than step 1 kept, for example when it reopens formatting
-    /// elements, so step 3 checks the depth again and returns nothing when an element is
-    /// nested as deep as those the reference removes.
+    /// elements, and step 1 does not emit end tags for kept elements inside a removed one
+    /// that closes. So each parse is checked for depth before anything walks it recursively,
+    /// and the result is nothing when an element is nested as deep as those the reference
+    /// removes.
     /// </summary>
     internal const int MaxTreeDepth = 256;
 
@@ -129,6 +131,12 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         string? output = null;
         for (var round = 0; round < 3 && output is null; round++) {
             body = ParseBody(current);
+            // Checked before any recursive walk, so that a deep tree is rejected before it can
+            // exhaust the stack. Every walk below recurses at most MaxTreeDepth levels.
+            if (DeeperThan(body, MaxTreeDepth)) {
+                removals.Add(new("the whole page", $"removed because the sanitizer could not vouch for its output: elements are nested more than {MaxTreeDepth} deep"));
+                return new("", removals);
+            }
             RemoveWhitespaceText(body);
             var next = body.InnerHtml;
             if (next == current) {
@@ -137,7 +145,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             current = next;
         }
 
-        var problem = output is null ? "the output changes each time it is parsed" : Check(body, isPublicResourceUrl, 1);
+        var problem = output is null ? "the output changes each time it is parsed" : Check(body, isPublicResourceUrl);
         if (problem is not null) {
             removals.Add(new("the whole page", $"removed because the sanitizer could not vouch for its output: {problem}"));
             return new("", removals);
@@ -626,6 +634,27 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         return body;
     }
 
+    /// <summary>
+    /// Whether an element under <paramref name="root"/> is nested more than
+    /// <paramref name="limit"/> deep, counting a child of the root as 1. Walks the tree with
+    /// an explicit stack and stops descending at the limit, so input of any depth is safe.
+    /// </summary>
+    static bool DeeperThan(INode root, int limit) {
+        var pending = new Stack<(INode Node, int Depth)>();
+        pending.Push((root, 0));
+        while (pending.TryPop(out var item)) {
+            foreach (var child in item.Node.ChildNodes) {
+                if (child is IElement) {
+                    if (item.Depth + 1 > limit) {
+                        return true;
+                    }
+                    pending.Push((child, item.Depth + 1));
+                }
+            }
+        }
+        return false;
+    }
+
     static void RemoveWhitespaceText(INode node) {
         foreach (var child in node.ChildNodes.ToArray()) {
             if (child is IText text) {
@@ -641,16 +670,13 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     }
 
     /// <summary>Step 3: what in the tree the policy does not allow, or null when nothing.</summary>
-    string? Check(INode node, Func<string, bool> isPublicResourceUrl, int depth) {
+    string? Check(INode node, Func<string, bool> isPublicResourceUrl) {
         foreach (var child in node.ChildNodes) {
             switch (child) {
                 case IText:
                     break;
                 case IElement e: {
                     var name = e.LocalName;
-                    if (depth > MaxTreeDepth) {
-                        return $"elements are nested more than {MaxTreeDepth} deep";
-                    }
                     if (e.NamespaceUri != NamespaceNames.HtmlUri || !policy.Elements.Contains(name)) {
                         return $"<{name}> is not allowed";
                     }
@@ -667,7 +693,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     if (e.Attributes.Length == 0 && policy.RemoveWithoutAttributes.Contains(name)) {
                         return $"<{name}> has no attributes";
                     }
-                    if (Check(e, isPublicResourceUrl, depth + 1) is { } inner) {
+                    if (Check(e, isPublicResourceUrl) is { } inner) {
                         return inner;
                     }
                     break;

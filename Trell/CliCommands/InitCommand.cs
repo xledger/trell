@@ -197,11 +197,27 @@ class InitCommand : AsyncCommand<InitCommandSettings> {
     /// Writes <paramref name="content"/> to <paramref name="path"/>. Replaces the file only
     /// when <paramref name="overwrite"/> is true, because the user agreed to that; otherwise
     /// it fails if a file appeared there since the check.
+    /// <para>
+    /// It writes a new file beside <paramref name="path"/> and renames it over the old one,
+    /// so it never writes through an existing file. Another name for the old file, such as a
+    /// hard link, keeps its contents, and a link that appeared at <paramref name="path"/> is
+    /// replaced rather than followed.
+    /// </para>
     /// </summary>
-    static async Task WriteAsync(string path, bool overwrite, string content) {
-        await using var stream = new FileStream(path, overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
-        await using var writer = new StreamWriter(stream);
-        await writer.WriteAsync(content);
+    internal static async Task WriteAsync(string path, bool overwrite, string content) {
+        var temp = Path.Join(
+            Path.GetDirectoryName(path),
+            $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp"
+        );
+        try {
+            await using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+            await using (var writer = new StreamWriter(stream)) {
+                await writer.WriteAsync(content);
+            }
+            File.Move(temp, path, overwrite);
+        } finally {
+            File.Delete(temp);
+        }
     }
 
     internal const string WorkerJs = """
