@@ -341,7 +341,8 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// <summary>Step 1: keeps the allowed tags and attributes, and the text the rules keep.</summary>
     internal string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals, Counts? counts = null) {
         counts ??= new();
-        var tokenizer = new HtmlTokenizer(new TextSource(html), HtmlEntityProvider.Resolver);
+        // The tokenizer reads a copy of the same length, so its positions fit the source too.
+        var tokenizer = new HtmlTokenizer(new TextSource(MarkWhatTheTokenizerWouldReplace(html)), HtmlEntityProvider.Resolver);
         var output = new StringBuilder(html.Length);
         var open = new OpenElements();
         var skipText = false;
@@ -389,25 +390,12 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             suppress = reset ? open.Orphans > 0 : element.SuppressOutside;
         }
 
-        // The last token, when it was text that went to the output.
-        string? lastText = null;
-        // Whether the token before that was text too.
-        var textBeforeLast = false;
-        var previous = HtmlTokenType.EndOfFile;
         while (true) {
             var token = tokenizer.Get();
-            if (token.Type != HtmlTokenType.EndOfFile) {
-                textBeforeLast = previous == HtmlTokenType.Character;
-                previous = token.Type;
-                lastText = null;
-            }
             switch (token.Type) {
                 case HtmlTokenType.EndOfFile:
                     if (inRawText) {
                         EndRawText(html.Length);
-                    } else if (lastText is "<" or "</" && !textBeforeLast && html.EndsWith(lastText, StringComparison.Ordinal)) {
-                        // A tag cut off by the end of the input, with no text before it, goes.
-                        output.Length -= lastText == "<" ? "&lt;".Length : "&lt;/".Length;
                     }
                     return output.ToString();
 
@@ -416,8 +404,8 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                         if (rawTextFrom < 0) {
                             rawTextFrom = token.Position.Index;
                         }
-                    } else if (Text(token.Data)) {
-                        lastText = token.Data;
+                    } else {
+                        Text(token.Data);
                     }
                     break;
 
@@ -553,7 +541,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             if (!seen.Add(attr.Name)) {
                 continue;
             }
-            var value = HasValue(source, attr) ? attr.Value : attr.Name;
+            var value = WithoutBannedCharacters(HasValue(source, attr) ? attr.Value : attr.Name);
             var kept = Judge(name, attr.Name, value, isPublicResourceUrl, out var reason);
             if (kept is null) {
                 // Without the value: it can hold form input or a secret from the environment, and
@@ -620,7 +608,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         if (!text.Contains('&')) {
             return text;
         }
-        var tokenizer = new HtmlTokenizer(new TextSource(text.Replace("<", "&lt;")), HtmlEntityProvider.Resolver);
+        var tokenizer = new HtmlTokenizer(new TextSource(MarkWhatTheTokenizerWouldReplace(text).Replace("<", "&lt;")), HtmlEntityProvider.Resolver);
         var decoded = new StringBuilder(text.Length);
         for (var token = tokenizer.Get(); token.Type != HtmlTokenType.EndOfFile; token = tokenizer.Get()) {
             if (token.Type == HtmlTokenType.Character) {
@@ -631,15 +619,112 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     }
 
     static void AppendText(StringBuilder output, string text) {
-        foreach (var c in text) {
+        foreach (var c in WithoutBannedCharacters(text)) {
             switch (c) {
                 case '&': output.Append("&amp;"); break;
                 case '<': output.Append("&lt;"); break;
                 case '>': output.Append("&gt;"); break;
-                case '\0': break;
                 default: output.Append(c); break;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether the reference removes this code point from text and attribute values: a
+    /// control character other than tab, line feed, and carriage return; U+007F to U+009F;
+    /// a noncharacter (U+FDD0 to U+FDEF, and the last two code points of each plane); or a
+    /// surrogate, which here is one without its pair.
+    /// </summary>
+    static bool IsBanned(int codePoint) =>
+        codePoint < 0x20 && codePoint is not ('\t' or '\n' or '\r')
+        || codePoint is >= 0x7F and <= 0x9F
+        || codePoint is >= 0xD800 and <= 0xDFFF
+        || codePoint is >= 0xFDD0 and <= 0xFDEF
+        || (codePoint & 0xFFFE) == 0xFFFE;
+
+    /// <summary>The length in chars of the code point at <paramref name="i"/>, and the code point.</summary>
+    static int CodePointAt(string s, int i, out int codePoint) {
+        if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) {
+            codePoint = char.ConvertToUtf32(s[i], s[i + 1]);
+            return 2;
+        }
+        codePoint = s[i];
+        return 1;
+    }
+
+    /// <summary><paramref name="text"/> without the characters for which <see cref="IsBanned"/> is true.</summary>
+    static string WithoutBannedCharacters(string text) {
+        StringBuilder? kept = null;
+        for (var i = 0; i < text.Length;) {
+            var length = CodePointAt(text, i, out var codePoint);
+            if (IsBanned(codePoint)) {
+                kept ??= new StringBuilder(text, 0, i, text.Length);
+            } else {
+                kept?.Append(text, i, length);
+            }
+            i += length;
+        }
+        return kept?.ToString() ?? text;
+    }
+
+    /// <summary>
+    /// A copy of the HTML for the tokenizer, of the same length. The tokenizer turns a NUL, a
+    /// U+FFFF, a surrogate without its pair, and a numeric character reference to a NUL or a
+    /// surrogate, such as <c>&amp;#0;</c>, into U+FFFD. The reference removes all of those,
+    /// but keeps a U+FFFD that the HTML itself holds. So each is overwritten here with
+    /// U+FFFE, which the tokenizer leaves alone and <see cref="WithoutBannedCharacters"/>
+    /// then removes.
+    /// </summary>
+    internal static string MarkWhatTheTokenizerWouldReplace(string html) {
+        const char mark = '\uFFFE';
+        char[]? copy = null;
+        void Mark(int from, int to) {
+            copy ??= html.ToCharArray();
+            copy.AsSpan(from, to - from).Fill(mark);
+        }
+        for (var i = 0; i < html.Length;) {
+            var c = html[i];
+            if (c == '&' && NumericReferenceEnd(html, i, out var value) is var end and > 0) {
+                if (value == 0 || value is >= 0xD800 and <= 0xDFFF) {
+                    Mark(i, end);
+                }
+                i = end;
+            } else {
+                var length = CodePointAt(html, i, out var codePoint);
+                if (codePoint is 0 or 0xFFFF || char.IsSurrogate(c) && length == 1) {
+                    Mark(i, i + 1);
+                }
+                i += length;
+            }
+        }
+        return copy is null ? html : new string(copy);
+    }
+
+    /// <summary>
+    /// Where the numeric character reference that starts at <paramref name="at"/> ends, with
+    /// its <c>;</c> if it has one, and the code point it names; or 0 when none starts there.
+    /// A value too large to be a code point comes back as one past the largest.
+    /// </summary>
+    static int NumericReferenceEnd(string s, int at, out int value) {
+        value = 0;
+        var i = at + 1;
+        if (i >= s.Length || s[i] != '#') {
+            return 0;
+        }
+        i++;
+        var hex = i < s.Length && s[i] is 'x' or 'X';
+        if (hex) {
+            i++;
+        }
+        var digits = i;
+        for (; i < s.Length && (hex ? char.IsAsciiHexDigit(s[i]) : char.IsAsciiDigit(s[i])); i++) {
+            var digit = char.IsAsciiDigit(s[i]) ? s[i] - '0' : (s[i] | 0x20) - 'a' + 10;
+            value = Math.Min(value * (hex ? 16 : 10) + digit, 0x110000);
+        }
+        if (i == digits) {
+            return 0;
+        }
+        return i < s.Length && s[i] == ';' ? i + 1 : i;
     }
 
     /// <summary>

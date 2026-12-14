@@ -56,9 +56,10 @@ These rules are not in the file. They are what the reference does with any polic
 - These elements go, and so does any text directly inside them or inside other removed elements within them: `<noscript>`, `<nostyle>`, `<noembed>`, `<noframes>`, `<object>`, `<frame>`, `<frameset>`. An allowed element inside one keeps its own text.
 - An attribute written without a value takes its own name as its value: `<input checked>` becomes `<input checked="checked">`.
 - Character references in text and attribute values are decoded, then the output is escaped again.
+- These characters go from text and attribute values, before a rule judges the value, whether they are written as they are or as a numeric character reference such as `&#0;`: U+0000 to U+001F other than tab, line feed, and carriage return; U+007F to U+009F; U+FDD0 to U+FDEF; the last two code points of each plane, U+FFFE and U+FFFF up to U+10FFFE and U+10FFFF; and a surrogate without its pair. U+FFFD stays, and so does a reference to a number above U+10FFFF, which becomes U+FFFD. A reference to 128 through 159 means the Windows-1252 character, as in a browser: `&#128;` is `€`.
 - A start tag of `<html>`, `<head>`, or `<body>` closes every element open in the output.
 - The end tag of any heading, `</h1>` to `</h6>`, closes whichever heading is open.
-- A `<` or `</` at the very end of the input, with no text before it, goes.
+- A `<` or `</` at the very end of the input stays as text.
 
 ## Limits
 
@@ -115,6 +116,7 @@ The reference balances tags with its own rules. Trell builds the tree a browser 
 - A list item, option, or table part (`<caption>`, `<tr>`, `<td>`, and so on) outside its list, select, or table. The reference builds the missing parent around it. Trell keeps a list item in place, as a browser does, and removes an option or table part with its content.
 - Text directly inside a table, outside any cell. The reference moves it out of the table and splits the table. Trell removes the text.
 - Misnested tags, such as `<b><p>x</b>y</p>`. Each side nests them its own way.
+- An unfinished comment or declaration at the end of the input, such as `<!` or `<!-`. The reference keeps it as text. Trell reads it as a comment, as a browser does, and removes it.
 - A repeated attribute. The reference tries each copy until one passes; Trell reads only the first, as a browser does.
 - Elements the reference puts inside a `<select>` that a browser would not keep there. Trell leaves them outside the select.
 - Deep nesting. The reference removes an element that has 256 or more elements open around it, counting the parents it builds itself, and keeps its content. Trell removes an allowed element that has 128 or more kept elements open around it, keeping its content, because the reference's count can be up to twice Trell's. If the tree that Trell builds still has an element nested more than 256 deep, Trell returns nothing.

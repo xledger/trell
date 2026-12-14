@@ -561,12 +561,12 @@
       "divergence": "The reference closes misnested tags its own way. Trell nests them as a browser does."
     },
     {
-      "name": "cut-off tag at the end goes",
+      "name": "cut-off tag at the end stays as text",
       "input": "a<",
       "expected": "a&lt;"
     },
     {
-      "name": "cut-off end tag at the end goes",
+      "name": "cut-off end tag at the end stays as text",
       "input": "a</",
       "expected": "a&lt;/"
     },
@@ -619,6 +619,63 @@
       "name": "block closes a paragraph",
       "input": "<p>x<div>y</div></p>",
       "expected": "<p>x</p><div>y</div>"
+    },
+    {
+      "name": "cut-off tag after an element stays as text",
+      "input": "<p>a</p><",
+      "expected": "<p>a</p>&lt;"
+    },
+    {
+      "name": "cut-off tag alone stays as text",
+      "input": "<",
+      "expected": "&lt;"
+    },
+    {
+      "name": "cut-off end tag inside an element stays as text",
+      "input": "<b></",
+      "expected": "<b>&lt;/</b>"
+    },
+    {
+      "name": "unfinished declaration at the end",
+      "input": "<p>a</p><!",
+      "expected": "<p>a</p>&lt;!",
+      "trellOutput": "<p>a</p>",
+      "divergence": "The reference keeps an unfinished comment or declaration at the end of the input as text. Trell reads it as a comment, as a browser does, and removes it."
+    },
+    {
+      "name": "control characters go from text",
+      "input": "<p>a\u0000b\u0001c\u000Bd\u007Fe\u0085f\u009Fg\tx\ny</p>",
+      "expected": "<p>abcdefg\tx\ny</p>"
+    },
+    {
+      "name": "noncharacters go and U+FFFD stays",
+      "input": "<p>a\uFFFEb\uFFFFc\uFDD0d\uFFFDe\uD83F\uDFFEf\uD83D\uDE00g</p>",
+      "expected": "<p>abcd&#xfffd;ef&#x1f600;g</p>"
+    },
+    {
+      "name": "references to banned characters go",
+      "input": "<p>a&#0;b&#x0;c&#1;d&#xD800;e&#xFFFE;f&#x81;g&#x1FFFF;h</p>",
+      "expected": "<p>abcdefgh</p>"
+    },
+    {
+      "name": "references that stay",
+      "input": "<p>a&#xFFFD;b&#x110000;c&#128;d&#9;e</p>",
+      "expected": "<p>a&#xfffd;b&#xfffd;c\u20ACd\te</p>"
+    },
+    {
+      "name": "banned characters go from attribute values",
+      "input": "<input name=\"a\" value=\"x\u0000y\u0001z&#0;w&#11;v\uFFFDu\">",
+      "expected": "<input name=\"a\" value=\"xyzwv&#xfffd;u\" />"
+    },
+    {
+      "name": "banned characters go before a rule judges the value",
+      "input": "<div id=\"a\u0001b\" class=\"app-card\u0000\">x</div>",
+      "expected": "<div id=\"ab\" class=\"app-card\">x</div>"
+    },
+    {
+      "name": "banned characters go from textarea and a reference in xmp stays text",
+      "input": "<textarea name=\"a\">x\u0000y&#0;z\u0001w</textarea><xmp>a&#0;b\u0000c\u0001d</xmp>",
+      "expected": "<textarea name=\"a\">xyzw</textarea>a&amp;#0;bcd"
     },
     {
       "name": "eight formatting elements open at once are kept",
