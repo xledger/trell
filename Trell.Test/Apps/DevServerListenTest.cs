@@ -13,6 +13,13 @@ namespace Trell.Test.Apps;
 /// trell dev listens only on the loopback addresses for its port, whatever the worker's
 /// directory or the environment says about other addresses.
 /// </summary>
+/// <remarks>
+/// One test sets ASPNETCORE_ and DOTNET_ environment variables for the whole test process.
+/// A process that another test starts while they are set inherits them, and a Trell server
+/// started that way listens on the address in ASPNETCORE_URLS instead of on its socket. So
+/// these tests run in a collection that xUnit runs on its own, after the parallel tests.
+/// </remarks>
+[Collection(nameof(ProcessEnvironmentCollection))]
 public class DevServerListenTest {
     static int FreePort() {
         var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -71,8 +78,10 @@ public class DevServerListenTest {
             var addresses = app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses;
             Assert.Equal([$"http://localhost:{port}"], addresses);
             Assert.True(await Accepts(port));
-            foreach (var other in others) {
-                Assert.False(await Accepts(other), $"port {other} accepts connections");
+            // On Windows a refused connection takes about two seconds, so try the ports at once.
+            var accepts = await Task.WhenAll(others.Select(Accepts));
+            for (var i = 0; i < others.Length; i++) {
+                Assert.False(accepts[i], $"port {others[i]} accepts connections");
             }
         } finally {
             await app.StopAsync();
@@ -98,3 +107,10 @@ public class DevServerListenTest {
         Assert.False(DevServer.IsLoopbackPeer(null));
     }
 }
+
+/// <summary>
+/// Tests that change the test process's environment variables. xUnit runs this collection
+/// after all the others, with no other test running beside it.
+/// </summary>
+[CollectionDefinition(nameof(ProcessEnvironmentCollection), DisableParallelization = true)]
+public class ProcessEnvironmentCollection { }
