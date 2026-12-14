@@ -24,6 +24,12 @@ public class EngineWrapper : IDisposable {
         public TrellPath WorkerJs { get; init; } = TrellPath.WorkerJs;
 
         public string JsonUserData { get; init; } = "{}";
+
+        /// <summary>
+        /// The URL prefix that <c>context.publicUrl</c> puts before a public resource path, or
+        /// null when the host does not serve the worker's public resources.
+        /// </summary>
+        public string? PublicResourcesUrl { get; init; }
     }
 
     readonly V8ScriptEngine engine;
@@ -301,12 +307,28 @@ public class EngineWrapper : IDisposable {
             using (var t = Cancel(engine, linked, currentContext).After(limits.MaxExecutionDuration)) {
                 var result = await Task.Run(() => ((IScriptObject)
                     engine.Evaluate($$"""
-                        ((hookFn, arg, env, data) => hookFn({
+                        ((hookFn, arg, env, data, publicResources) => hookFn({
                             ...JSON.parse(data),
                             {{work.Arg.Name}}: arg,
                             env: JSON.parse(env),
+                            publicUrl(path) {
+                                if (typeof path !== "string") {
+                                    throw new TypeError("context.publicUrl: path must be a string");
+                                }
+                                const resolved = publicResources.Resolve(path);
+                                if (resolved.Error !== null) {
+                                    throw new Error(`context.publicUrl: ${resolved.Error}`);
+                                }
+                                return resolved.Url;
+                            },
                         }))
-                        """)).InvokeAsFunction(fn, work.Arg.Object, work.JsonEnv, work.JsonUserData)
+                        """)).InvokeAsFunction(
+                            fn,
+                            work.Arg.Object,
+                            work.JsonEnv,
+                            work.JsonUserData,
+                            new PublicResources(work.PublicResourcesUrl, work.SourceDirectory)
+                        )
                 );
                 if (result is ScriptObject so
                     && so.GetProperty("then")

@@ -143,6 +143,9 @@ static class ToEngine {
         ) {
             Arg = request.Workload.Function.ToFunctionArg(engine),
             JsonUserData = request.Workload.Data?.Text ?? "{}",
+            PublicResourcesUrl = request.Workload.HasPublicResourcesUrl
+                ? request.Workload.PublicResourcesUrl
+                : null,
         };
         if (string.IsNullOrEmpty(request.Workload.WorkerFilename)) {
             // Use default.

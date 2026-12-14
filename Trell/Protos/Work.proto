@@ -56,6 +56,10 @@ message Workload {
   optional string codePath = 5;
   optional string dataPath = 6;
   optional string workerFilename = 7;
+  // The URL at which the host serves the files in the worker's
+  // .trell/resources/public directory. context.publicUrl(path) returns this
+  // URL followed by the path. Without it, context.publicUrl throws.
+  optional string publicResourcesUrl = 8;
 }
 
 // Workload function definitions.
