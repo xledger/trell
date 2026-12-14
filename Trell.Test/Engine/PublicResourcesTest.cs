@@ -58,14 +58,23 @@ public class PublicResourcesTest : IDisposable {
     [Theory]
     [InlineData("missing.png", "\"missing.png\" not found in .trell/resources/public")]
     [InlineData("img", "\"img\" not found in .trell/resources/public")]
-    [InlineData(
-        "IMG/icon-2.svg",
-        "\"IMG/icon-2.svg\" not found in .trell/resources/public; "
-            + "the file on disk is \".trell/resources/public/img/Icon-2.svg\""
-    )]
     public void MissingFilesAreRejected(string path, string message) {
         var ex = Assert.Throws<FileNotFoundException>(() => Resources().Url(path));
         Assert.Equal(message, ex.Message);
+    }
+
+    [Fact]
+    public void PathsWhoseCaseDiffersFromTheFileAreRejected() {
+        var ex = Assert.Throws<FileNotFoundException>(() => Resources().Url("IMG/icon-2.svg"));
+        // Only a case-insensitive file system finds the file under the other case, so only
+        // there can the message name the file on disk. Elsewhere the file is simply not found.
+        var caseInsensitive =
+            File.Exists(Path.Join(codeDir, ".trell/resources/public/IMG/icon-2.svg"));
+        var expected = "\"IMG/icon-2.svg\" not found in .trell/resources/public"
+            + (caseInsensitive
+                ? "; the file on disk is \".trell/resources/public/img/Icon-2.svg\""
+                : "");
+        Assert.Equal(expected, ex.Message);
     }
 
     [Fact]
