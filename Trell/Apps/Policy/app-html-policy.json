@@ -102,6 +102,10 @@
       "pattern": "[0-9]{1,5}"
     }
   ],
+  "limits": {
+    "elements": 10000,
+    "openFormattingElements": 8
+  },
   "publicResources": {
     "extensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "svg"],
     "maxBytes": 2097152

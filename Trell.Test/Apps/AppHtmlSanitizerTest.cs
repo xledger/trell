@@ -57,7 +57,7 @@ public class AppHtmlSanitizerTest {
 
     [Theory]
     [InlineData(300)]
-    [InlineData(100_000)]
+    [InlineData(10_000)]
     public void RejectsMisnestedWrappersThatLeaveTooManyElementsOpen(int pairs) {
         // Closing the removed <section> closes the kept <div> for step 1 without an end tag,
         // so the parsed tree nests every <div>. The depth check runs before any recursive
@@ -82,6 +82,120 @@ public class AppHtmlSanitizerTest {
         var html = string.Concat(Enumerable.Repeat("<section>", 300)) + "<input name=\"a\">";
         var result = sanitizer.Sanitize(html, _ => false);
         Assert.Equal("<input name=\"a\">", result.Html);
+    }
+
+    [Fact]
+    public void ReopensAFormattingElementInTheNextBlock() {
+        // As a browser does with what the reference sends: it shows "next" in bold too.
+        var result = sanitizer.Sanitize("<p><b>bold<p>next", _ => false);
+        Assert.Equal("<p><b>bold</b></p><p><b>next</b></p>", result.Html);
+    }
+
+    static readonly string[] FormattingTags = ["b", "i", "u", "strong", "em", "small", "code"];
+    static readonly string[] SomeClasses = ["app-text", "app-card", "app-row", "app-stack", "app-badge", "app-error", "app-label"];
+
+    /// <summary>The start tag of a formatting element that differs from every other <paramref name="i"/> below 343.</summary>
+    static string FormattingTag(int i) => $"<{FormattingTags[i % 7]} class=\"{SomeClasses[i / 7 % 7]} {SomeClasses[i / 49 % 7]}\">";
+
+    static int MaxElements => AppHtmlPolicy.BuiltIn.MaxElements!.Value;
+    static int MaxOpenFormatting => AppHtmlPolicy.BuiltIn.MaxOpenFormattingElements!.Value;
+
+    [Fact]
+    public void KeepsAPageAtTheElementLimitAndRejectsOneOverIt() {
+        var atLimit = string.Concat(Enumerable.Repeat("<br>", MaxElements));
+        var kept = sanitizer.Sanitize(atLimit, _ => false);
+        Assert.Null(kept.Rejected);
+        Assert.Equal(atLimit, kept.Html);
+
+        var over = sanitizer.Sanitize(atLimit + "<br>", _ => false);
+        Assert.Equal("", over.Html);
+        Assert.Equal("elements", over.Rejected!.Limit);
+        Assert.Contains("more than 10,000 elements", over.Rejected.Message);
+        Assert.Contains("fewer rows", over.Rejected.Advice);
+    }
+
+    [Fact]
+    public void RemovedElementsDoNotCountTowardTheElementLimit() {
+        var html = string.Concat(Enumerable.Repeat("<section><a href=\"x\">y</a></section>", MaxElements + 1)) + "<p>z</p>";
+        Assert.Null(sanitizer.Sanitize(html, _ => false).Rejected);
+    }
+
+    [Fact]
+    public void CountsElementsTheTreeBuilderAdds() {
+        // A browser adds a <tbody> to each table, as the reference does, so each is four elements.
+        var table = "<table><tr><td>x</td></tr></table>";
+        Assert.Null(sanitizer.Sanitize(string.Concat(Enumerable.Repeat(table, MaxElements / 4)), _ => false).Rejected);
+        var over = sanitizer.Sanitize(string.Concat(Enumerable.Repeat(table, MaxElements / 4 + 1)), _ => false);
+        Assert.Equal("elements", over.Rejected!.Limit);
+    }
+
+    [Fact]
+    public void DoesNotCountAFormattingElementAgainEachTimeItIsReopened() {
+        // The reference sends the <b> once, and the browser reopens it in every paragraph.
+        var html = "<p><b>" + string.Concat(Enumerable.Repeat("<p>x", MaxElements * 6 / 10));
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.Null(result.Rejected);
+        Assert.EndsWith("<p><b>x</b></p>", result.Html);
+    }
+
+    [Fact]
+    public void KeepsAPageAtTheFormattingLimitAndRejectsOneOverIt() {
+        string Open(int n) => string.Concat(Enumerable.Range(0, n).Select(FormattingTag)) + "x";
+        Assert.Null(sanitizer.Sanitize(Open(MaxOpenFormatting), _ => false).Rejected);
+
+        var over = sanitizer.Sanitize(Open(MaxOpenFormatting + 1), _ => false);
+        Assert.Equal("", over.Html);
+        Assert.Equal("openFormattingElements", over.Rejected!.Limit);
+        Assert.Contains("more than 8 formatting elements", over.Rejected.Message);
+        Assert.Contains("end tag", over.Rejected.Advice);
+    }
+
+    [Fact]
+    public void FormattingElementsThatCloseDoNotAddUp() {
+        var html = string.Concat(Enumerable.Range(0, 200).Select(i => FormattingTag(i) + "x</" + FormattingTags[i % 7] + ">"));
+        Assert.Null(sanitizer.Sanitize(html, _ => false).Rejected);
+    }
+
+    [Fact]
+    public void RejectsBeforeParsingAPageThatWouldParseIntoMillionsOfElements() {
+        // 120 formatting elements left open in a paragraph would be opened again in each of
+        // the 60,000 paragraphs after it. Step 1 sees them open and stops there.
+        var html = "<p>" + string.Concat(Enumerable.Range(0, 120).Select(FormattingTag))
+            + string.Concat(Enumerable.Repeat("<p>x", 60_000));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.NotNull(result.Rejected);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), $"took {watch.Elapsed}");
+    }
+
+    [Fact]
+    public void RejectsFormattingThatMisnestingLeavesOpen() {
+        // Each </div> closes its formatting element for step 1, but a browser keeps it and
+        // opens it again after the </div>, so the last text sits inside all of them.
+        var html = string.Concat(Enumerable.Range(0, MaxOpenFormatting + 1).Select(i => "<div>" + FormattingTag(i) + "x</div>")) + "y";
+        var result = sanitizer.Sanitize(html, _ => false);
+        Assert.Equal("openFormattingElements", result.Rejected!.Limit);
+    }
+
+    [Fact]
+    public void RejectsAPageThatParsesIntoTooManyElementsUnderAPolicyWithoutLimits() {
+        var policy = AppHtmlPolicy.Parse("""
+            {
+              "format": "trell-app-html-policy/1",
+              "elements": ["p", "b", "i", "u", "strong", "em", "small", "code"],
+              "classes": [],
+              "attributes": [],
+              "publicResources": { "extensions": ["png"], "maxBytes": 10 }
+            }
+            """);
+        // A browser keeps three copies of each formatting element, so 21 are opened again in
+        // each of the 5,000 paragraphs.
+        var open = string.Concat(Enumerable.Repeat(string.Concat(FormattingTags.Select(t => $"<{t}>")), 3));
+        var html = "<p>" + open + string.Concat(Enumerable.Repeat("<p>x", 5000));
+        var result = new AppHtmlSanitizer(policy).Sanitize(html, _ => false);
+        Assert.Equal("", result.Html);
+        Assert.Equal("treeElements", result.Rejected!.Limit);
+        Assert.Contains("more than 100,000 elements", result.Rejected.Message);
     }
 
     [Fact]

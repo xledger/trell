@@ -24,6 +24,10 @@ namespace Trell.Apps;
 /// fails, or the output never settles, it returns nothing rather than something it cannot
 /// vouch for.</item>
 /// </list>
+/// A page over one of the policy's limits is refused whole instead: the result carries a
+/// <see cref="Rejection"/>, and the caller shows an error page. Step 1 counts what the
+/// limits need, so such a page is refused before step 2 where its tags show it, and step 2
+/// checks the tree for the rest.
 /// </remarks>
 sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     /// <summary>Something the sanitizer removed, for the developer to read.</summary>
@@ -31,7 +35,28 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         public override string ToString() => $"{What}: {Reason}";
     }
 
-    public sealed record Result(string Html, IReadOnlyList<Removal> Removals);
+    /// <summary>
+    /// Why a page is refused whole. <see cref="Limit"/> names the limit it is over, as the
+    /// policy file does. <see cref="Message"/> is for the person looking at the app, and
+    /// <see cref="Advice"/> for its developer.
+    /// </summary>
+    public sealed record Rejection(string Limit, string Message, string Advice);
+
+    /// <summary>
+    /// The sanitized HTML and what was removed from it. When <see cref="Rejected"/> is set,
+    /// the page is over a limit: the HTML is empty, and the caller shows an error page.
+    /// </summary>
+    public sealed record Result(string Html, IReadOnlyList<Removal> Removals, Rejection? Rejected = null);
+
+    /// <summary>What step 1 counted, for the limits.</summary>
+    internal sealed class Counts {
+        /// <summary>Start tags kept.</summary>
+        public int Elements;
+        /// <summary>Start tags of formatting elements kept.</summary>
+        public int Formatting;
+        /// <summary>The most kept formatting elements that were open at once.</summary>
+        public int MostFormattingOpen;
+    }
 
     /// <summary>
     /// Elements whose content is read as text up to their end tag, whatever it looks like.
@@ -87,6 +112,15 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
 
     static readonly FrozenSet<string> Headings = FrozenSet.ToFrozenSet(["h1", "h2", "h3", "h4", "h5", "h6"]);
 
+    /// <summary>
+    /// HTML's formatting elements. When a block ends with one of these still open, a browser
+    /// opens it again in the content that follows, so each one left open adds an element to
+    /// every block after it.
+    /// </summary>
+    static readonly FrozenSet<string> FormattingElements = FrozenSet.ToFrozenSet([
+        "a", "b", "big", "code", "em", "font", "i", "nobr", "s", "small", "strike", "strong", "tt", "u",
+    ]);
+
     /// <summary>Elements that belong only inside a table.</summary>
     static readonly FrozenSet<string> TableParts = FrozenSet.ToFrozenSet([
         "caption", "colgroup", "thead", "tbody", "tfoot", "tr", "td", "th",
@@ -119,12 +153,28 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     internal const int MaxTreeDepth = 256;
 
     /// <summary>
+    /// How many elements the tree from step 2 may hold, whatever the policy's limits are. A
+    /// browser opens a formatting element such as &lt;b&gt; again in every block that follows
+    /// the one it was left open in, and the tree builder here does the same, so a page can
+    /// parse into many times more elements than it has tags. The policy's two limits bound
+    /// that for well-formed HTML: with the built-in policy, 10,000 elements with 8 formatting
+    /// elements open around each come to 90,000. This limit catches misnested HTML that gets
+    /// past them, and a policy without limits.
+    /// </summary>
+    internal const int MaxTreeElements = 100_000;
+
+    /// <summary>
     /// Sanitizes <paramref name="html"/>. An &lt;img&gt; keeps its src only when
     /// <paramref name="isPublicResourceUrl"/> returns true for the exact value.
     /// </summary>
     public Result Sanitize(string html, Func<string, bool> isPublicResourceUrl) {
         var removals = new List<Removal>();
-        var current = Filter(html, isPublicResourceUrl, removals);
+        var counts = new Counts();
+        var current = Filter(html, isPublicResourceUrl, removals, counts);
+        // Before step 2, so that a page over a limit costs no parse.
+        if (OverLimit(counts.Elements, counts.MostFormattingOpen) is { } over) {
+            return new("", removals, over);
+        }
         // Misnested tags can give a tree whose HTML parses into a different tree. Parsing the
         // output again settles it, almost always in one more round.
         IElement body = null!;
@@ -132,8 +182,13 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         for (var round = 0; round < 3 && output is null; round++) {
             body = ParseBody(current);
             // Checked before any recursive walk, so that a deep tree is rejected before it can
-            // exhaust the stack. Every walk below recurses at most MaxTreeDepth levels.
-            if (DeeperThan(body, MaxTreeDepth)) {
+            // exhaust the stack. Every walk below recurses at most MaxTreeDepth levels. The
+            // same pass counts the elements, before anything writes the tree out.
+            var (tooDeep, rejected) = Measure(body, counts.Formatting);
+            if (rejected is not null) {
+                return new("", removals, rejected);
+            }
+            if (tooDeep) {
                 removals.Add(new("the whole page", $"removed because the sanitizer could not vouch for its output: elements are nested more than {MaxTreeDepth} deep"));
                 return new("", removals);
             }
@@ -188,6 +243,8 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         public int Orphans { get; private set; }
         /// <summary>Kept elements open.</summary>
         public int Kept { get; private set; }
+        /// <summary>Kept formatting elements open.</summary>
+        public int KeptFormatting { get; private set; }
         /// <summary>How many times html, head, or body closed every kept element.</summary>
         public int Resets { get; private set; }
 
@@ -204,6 +261,9 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             }
             if (e.Kept) {
                 Kept++;
+                if (FormattingElements.Contains(e.Name)) {
+                    KeptFormatting++;
+                }
                 kept.Push(e);
                 if (e.Name != "form") {
                     keptNotForm.Push(e);
@@ -230,6 +290,9 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
             e.Node = null;
             if (e.Kept) {
                 Kept--;
+                if (FormattingElements.Contains(e.Name)) {
+                    KeptFormatting--;
+                }
             } else if (TextRemovedWith.Contains(e.Name)) {
                 TextRemovers--;
             }
@@ -276,7 +339,8 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
     }
 
     /// <summary>Step 1: keeps the allowed tags and attributes, and the text the rules keep.</summary>
-    internal string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals) {
+    internal string Filter(string html, Func<string, bool> isPublicResourceUrl, List<Removal> removals, Counts? counts = null) {
+        counts ??= new();
         var tokenizer = new HtmlTokenizer(new TextSource(html), HtmlEntityProvider.Resolver);
         var output = new StringBuilder(html.Length);
         var open = new OpenElements();
@@ -383,6 +447,12 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     } else {
                         kept = WriteStartTag(tag, html, isPublicResourceUrl, removals, output);
                     }
+                    if (kept) {
+                        counts.Elements++;
+                        if (FormattingElements.Contains(name)) {
+                            counts.Formatting++;
+                        }
+                    }
                     if (kept && ClosesParagraph.Contains(name)) {
                         // The tree builder closes an open <p> here, so a later </p> must not
                         // reach it, or it would add an empty paragraph.
@@ -402,6 +472,7 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
                     }
                     if (!VoidElements.Contains(name)) {
                         open.Add(new(name, kept, orphan, skipText, suppress, open.Resets));
+                        counts.MostFormattingOpen = Math.Max(counts.MostFormattingOpen, open.KeptFormatting);
                         skipText = !kept && (skipText || TextRemovedWith.Contains(name));
                         suppress = suppress || orphan;
                     }
@@ -634,25 +705,86 @@ sealed class AppHtmlSanitizer(AppHtmlPolicy policy) {
         return body;
     }
 
+    static string Number(int n) => n.ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+
+    const string CloseFormatting =
+        "Close each <b>, <code>, <em>, <i>, <small>, <strong>, and <u> with its end tag, inside the paragraph, "
+            + "list item, cell, or other block it opened in. A browser opens one that is still open when its block "
+            + "ends again in everything after it.";
+
     /// <summary>
-    /// Whether an element under <paramref name="root"/> is nested more than
-    /// <paramref name="limit"/> deep, counting a child of the root as 1. Walks the tree with
-    /// an explicit stack and stops descending at the limit, so input of any depth is safe.
+    /// The rejection when a page with <paramref name="elements"/> elements, and
+    /// <paramref name="formattingOpen"/> formatting elements open at once, is over one of the
+    /// policy's limits; else null.
     /// </summary>
-    static bool DeeperThan(INode root, int limit) {
-        var pending = new Stack<(INode Node, int Depth)>();
-        pending.Push((root, 0));
+    Rejection? OverLimit(int elements, int formattingOpen) {
+        if (policy.MaxElements is { } maxElements && elements > maxElements) {
+            return new(
+                "elements",
+                $"The page holds more than {Number(maxElements)} elements. The app must show less on one page.",
+                $"The HTML from {AppContract.HandlerName} holds more than {Number(maxElements)} allowed elements. "
+                    + "Show fewer rows or items on one page, and let the person move between pages with a form."
+            );
+        }
+        if (policy.MaxOpenFormattingElements is { } maxOpen && formattingOpen > maxOpen) {
+            return new(
+                "openFormattingElements",
+                $"The page has more than {Number(maxOpen)} formatting elements, such as <b> or <i>, open at once. "
+                    + "The app must close them.",
+                $"The HTML from {AppContract.HandlerName} has more than {Number(maxOpen)} formatting elements open at once. "
+                    + CloseFormatting
+            );
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Checks the tree under <paramref name="root"/> against every limit. TooDeep is true when
+    /// an element is nested more than <see cref="MaxTreeDepth"/> deep, counting a child of the
+    /// root as 1. Rejected is set when the tree is over one of the policy's limits or holds
+    /// more than <see cref="MaxTreeElements"/> elements.
+    /// </summary>
+    /// <remarks>
+    /// The tree builder copies formatting elements and no others, so the elements the page
+    /// holds are the tree's other elements plus the <paramref name="keptFormatting"/> start
+    /// tags that step 1 kept. That count includes the elements the tree builder adds, such as
+    /// &lt;tbody&gt;, as a count of the reference's output does. The walk uses an explicit
+    /// stack and stops at the first limit the tree is over, so a tree of any depth or size is safe.
+    /// </remarks>
+    (bool TooDeep, Rejection? Rejected) Measure(INode root, int keptFormatting) {
+        var all = 0;
+        var notFormatting = 0;
+        var pending = new Stack<(INode Node, int Depth, int FormattingOpen)>();
+        pending.Push((root, 0, 0));
         while (pending.TryPop(out var item)) {
             foreach (var child in item.Node.ChildNodes) {
-                if (child is IElement) {
-                    if (item.Depth + 1 > limit) {
-                        return true;
-                    }
-                    pending.Push((child, item.Depth + 1));
+                if (child is not IElement element) {
+                    continue;
                 }
+                if (item.Depth + 1 > MaxTreeDepth) {
+                    return (true, null);
+                }
+                var formatting = FormattingElements.Contains(element.LocalName);
+                var formattingOpen = item.FormattingOpen + (formatting ? 1 : 0);
+                if (!formatting) {
+                    notFormatting++;
+                }
+                if (OverLimit(notFormatting + keptFormatting, formattingOpen) is { } over) {
+                    return (false, over);
+                }
+                if (++all > MaxTreeElements) {
+                    return (false, new(
+                        "treeElements",
+                        $"A browser would build more than {Number(MaxTreeElements)} elements from the page. "
+                            + "The app must close its formatting elements, such as <b> or <i>.",
+                        $"A browser would build more than {Number(MaxTreeElements)} elements from the HTML that "
+                            + $"{AppContract.HandlerName} returned. " + CloseFormatting
+                    ));
+                }
+                pending.Push((child, item.Depth + 1, formattingOpen));
             }
         }
-        return false;
+        return (false, null);
     }
 
     static void RemoveWhitespaceText(INode node) {

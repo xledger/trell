@@ -43,6 +43,8 @@ The host keeps only what this list names. Everything else is removed; a removed 
 - `maxlength min max step rows cols size` on `input textarea select`, and `colspan rowspan` on `td th`: digits only.
 - `img` with `src`, `alt`, `width`, `height` (digits), and `class`. `src` must be exactly a URL that `context.publicUrl(path)` returned for a `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.avif`, `.ico`, or `.svg` file of at most 2 MB in `.trell/resources/public`. Otherwise the whole `<img>` goes. Keep the directory small: with more than 10,000 images in it, `trell dev` shows none, and a host may drop some.
 
+A page may hold at most 10,000 elements, and at most 8 formatting elements (`b code em i small strong u`) open at once. Past either limit the person sees an error page and none of the HTML; `trell dev` shows which limit and what to change. Paginate long tables and lists with a query parameter and a GET form. Close every formatting element with its end tag inside the paragraph, list item, or cell it opened in: a browser reopens one that is still open when its block ends in everything after it.
+
 There is no `href`, `action`, `formaction`, `target`, `style`, or event handler attribute. A form posts to the page it is on, and the handler decides what to show from `request.path`, `request.query`, and `request.form`. Navigate between pages with a GET form, or with a redirect after a POST.
 
 The page has no scripts and runs in a sandbox. Its Content-Security-Policy allows images only from the worker's public resources.

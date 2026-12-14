@@ -619,6 +619,26 @@
       "name": "block closes a paragraph",
       "input": "<p>x<div>y</div></p>",
       "expected": "<p>x</p><div>y</div>"
+    },
+    {
+      "name": "eight formatting elements open at once are kept",
+      "input": "<b><i><u><strong><em><small><code><b>x</b></code></small></em></strong></u></i></b>",
+      "expected": "<b><i><u><strong><em><small><code><b>x</b></code></small></em></strong></u></i></b>"
+    },
+    {
+      "name": "formatting elements that close do not add up",
+      "input": "<p><b>a</b><i>b</i><u>c</u><b>d</b><i>e</i><u>f</u><b>g</b><i>h</i><u>i</u></p>",
+      "expected": "<p><b>a</b><i>b</i><u>c</u><b>d</b><i>e</i><u>f</u><b>g</b><i>h</i><u>i</u></p>"
+    },
+    {
+      "name": "nine formatting elements open at once reject the page",
+      "input": "<b><i><u><strong><em><small><code><b><i>x</i></b></code></small></em></strong></u></i></b>",
+      "rejected": "openFormattingElements"
+    },
+    {
+      "name": "nine formatting elements left open reject the page",
+      "input": "<p>a</p><b><i><u><strong><em><small><code><b><i>x",
+      "rejected": "openFormattingElements"
     }
   ]
 }

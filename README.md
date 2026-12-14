@@ -137,13 +137,15 @@ The body of a POST may be at most 64 KiB and must be `application/x-www-form-url
 - `{ status, html }` shows a page. `status` is 200 or an error status from 400 to 599. `html` is the body of the page, at most 256 KiB in UTF-8.
 - `{ redirect: path }` sends the browser to `path` below the app's URL with a 303, so that a reload does not post the form again. `""` means the current URL, query string included. The path is made of segments of letters, digits, `.`, `_`, `~`, and `-` joined by `/`, with no `.` or `..` segment.
 
-Anything else, including a result over 1 MiB, counts as an invalid response, and the person sees an error page. So do a handler that throws, one that runs past its time limit, and a worker without `handleAppRequest`.
+Anything else, including a result over 1 MiB, counts as an invalid response, and the person sees an error page. So do a handler that throws, one that runs past its time limit, a worker without `handleAppRequest`, and HTML that is over one of the limits below.
 
 ## What the host does with the HTML
 
 The host sanitizes the HTML against an allowlist and keeps only what the allowlist names: basic text, list, table, and form elements; `id`, `for`, `name`, `value`, and a few other form attributes; and the class names that the platform stylesheet defines, such as `app-card`, `app-heading`, `app-button-primary`, and `app-table`. It removes scripts, styles, `style` attributes, links, form `action`s, and every other class. A form therefore always posts to the page it is on. The host inlines the platform stylesheet in the page and serves it in a sandbox with forms only, under a Content-Security-Policy that blocks scripts and every load except images from the worker's public resources.
 
 An `<img>` keeps its `src` only when the `src` is exactly the URL `context.publicUrl(path)` returns for an image in `.trell/resources/public`. Apps may show PNG, JPEG (`.jpg` or `.jpeg`), GIF, WebP, AVIF, ICO, and SVG files of at most 2 MB. `<img>` may also have `alt`, `width`, `height`, and `class`. A host may stop listing a directory with very many images; `trell dev` shows no images at all when `.trell/resources/public` holds more than 10,000 of them or their paths add up to more than 262,144 characters.
+
+A page may hold at most 10,000 elements, and at most 8 formatting elements (`<b>`, `<code>`, `<em>`, `<i>`, `<small>`, `<strong>`, `<u>`) may be open at once. The host shows an error page in place of a page that is over either limit. Show long lists a page at a time, and close each formatting element inside the paragraph, list item, or cell it opened in: a browser opens one that is still open when its block ends again in everything after it, so a few left open multiply the size of the whole page.
 
 Write well-formed HTML. Keep table rows and cells inside a `<table>`, options inside a `<select>`, and list items inside a list: `trell dev` and a host can repair broken nesting in different ways, and `trell dev` removes a stray row, cell, or option with its content.
 

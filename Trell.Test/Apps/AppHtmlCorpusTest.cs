@@ -17,9 +17,10 @@ public class AppHtmlCorpusTest {
 
     /// <summary>
     /// One case. <c>TrellOutput</c> is set where Trell knowingly differs from the reference
-    /// implementation, which produced <c>Expected</c>.
+    /// implementation, which produced <c>Expected</c>. A case with <c>Rejected</c> has no
+    /// output: the page is over the limit it names.
     /// </summary>
-    sealed record Case(string Name, string Input, string Expected, string? TrellOutput, string? Divergence);
+    sealed record Case(string Name, string Input, string? Expected, string? TrellOutput, string? Divergence, string? Rejected);
 
     sealed record Corpus(string Prefix, HashSet<string> Urls, List<Case> Cases);
 
@@ -34,9 +35,10 @@ public class AppHtmlCorpusTest {
             .Select(c => new Case(
                 c.GetProperty("name").GetString()!,
                 c.GetProperty("input").GetString()!,
-                c.GetProperty("expected").GetString()!,
+                c.TryGetProperty("expected", out var e) ? e.GetString() : null,
                 c.TryGetProperty("trellOutput", out var t) ? t.GetString() : null,
-                c.TryGetProperty("divergence", out var d) ? d.GetString() : null
+                c.TryGetProperty("divergence", out var d) ? d.GetString() : null,
+                c.TryGetProperty("rejected", out var r) ? r.GetString() : null
             ))
             .ToList();
         return new(prefix, urls, cases);
@@ -74,7 +76,18 @@ public class AppHtmlCorpusTest {
         foreach (var c in corpus.Value.Cases.Where(c => c.TrellOutput is not null || c.Divergence is not null)) {
             Assert.False(string.IsNullOrWhiteSpace(c.Divergence), c.Name);
             Assert.NotNull(c.TrellOutput);
-            Assert.NotEqual(Normalize(c.Expected), Normalize(c.TrellOutput));
+            Assert.NotEqual(Normalize(c.Expected!), Normalize(c.TrellOutput));
+        }
+    }
+
+    [Fact]
+    public void EveryCaseHasEitherAnOutputOrALimit() {
+        foreach (var c in corpus.Value.Cases) {
+            Assert.True(c.Expected is null != c.Rejected is null, c.Name);
+            if (c.Rejected is not null) {
+                Assert.Null(c.TrellOutput);
+                Assert.Contains(c.Rejected, new[] { "elements", "openFormattingElements" });
+            }
         }
     }
 
@@ -82,8 +95,13 @@ public class AppHtmlCorpusTest {
     [MemberData(nameof(CaseNames))]
     public void CaseSanitizesToExpectedTree(string name) {
         var c = corpus.Value.Cases.Single(x => x.Name == name);
-        var actual = sanitizer.Sanitize(c.Input, corpus.Value.Urls.Contains).Html;
-        Assert.Equal(Normalize(c.TrellOutput ?? c.Expected), Normalize(actual));
+        var actual = sanitizer.Sanitize(c.Input, corpus.Value.Urls.Contains);
+        Assert.Equal(c.Rejected, actual.Rejected?.Limit);
+        if (c.Rejected is not null) {
+            Assert.Equal("", actual.Html);
+            return;
+        }
+        Assert.Equal(Normalize(c.TrellOutput ?? c.Expected!), Normalize(actual.Html));
     }
 
     [Theory]
@@ -93,7 +111,7 @@ public class AppHtmlCorpusTest {
         if (c.TrellOutput is null) {
             return;
         }
-        var (referenceElements, referenceText) = Shape(c.Expected);
+        var (referenceElements, referenceText) = Shape(c.Expected!);
         var (trellElements, trellText) = Shape(c.TrellOutput);
         foreach (var (element, attributes) in trellElements) {
             Assert.True(
@@ -140,6 +158,9 @@ public class AppHtmlCorpusTest {
     [MemberData(nameof(CaseNames))]
     public void SanitizingTwiceChangesNothing(string name) {
         var c = corpus.Value.Cases.Single(x => x.Name == name);
+        if (c.Rejected is not null) {
+            return;
+        }
         var once = sanitizer.Sanitize(c.Input, corpus.Value.Urls.Contains);
         var twice = sanitizer.Sanitize(once.Html, corpus.Value.Urls.Contains);
         Assert.Equal(once.Html, twice.Html);

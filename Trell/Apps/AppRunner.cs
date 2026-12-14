@@ -109,6 +109,9 @@ sealed class AppRunner {
                 return new Redirect(r.Path);
             case AppContract.Html h:
                 var sanitized = sanitizer.Sanitize(h.Body, isPublicResourceUrl);
+                if (sanitized.Rejected is { } rejected) {
+                    return new Failure(500, PageRefusedTitle, rejected.Message, rejected.Advice);
+                }
                 return new Page(h.Status, sanitized.Html, sanitized.Removals);
             default:
                 return new Failure(500, "This app returned an invalid response", "Try again later.",
@@ -116,6 +119,9 @@ sealed class AppRunner {
                         + $"It returned: {Shorten(result.Message)}");
         }
     }
+
+    /// <summary>The title of the error page for HTML that is over one of the policy's limits.</summary>
+    public const string PageRefusedTitle = "This app's page cannot be shown";
 
     static string Shorten(string s) => string.IsNullOrEmpty(s) ? "nothing" : s.Length <= 500 ? s : s[..500] + "...";
 }

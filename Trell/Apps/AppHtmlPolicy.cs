@@ -34,6 +34,12 @@ sealed class AppHtmlPolicy {
     public required FrozenSet<string> PublicResourceExtensions { get; init; }
     public required long PublicResourceMaxBytes { get; init; }
 
+    /// <summary>The most elements a page may hold, or null for no limit.</summary>
+    public int? MaxElements { get; init; }
+
+    /// <summary>The most formatting elements a page may have open at once, or null for no limit.</summary>
+    public int? MaxOpenFormattingElements { get; init; }
+
     public AttributeRule? RuleFor(string element, string attribute) =>
         Attributes.TryGetValue(element + " " + attribute, out var rule) ? rule : null;
 
@@ -90,8 +96,18 @@ sealed class AppHtmlPolicy {
             }
         }
 
+        int? maxElements = null;
+        int? maxOpenFormatting = null;
+        if (root.TryGetProperty("limits", out var limits)) {
+            RefuseUnknownKeys(limits, "the policy's limits", LimitKeys);
+            maxElements = Limit(limits, "elements");
+            maxOpenFormatting = Limit(limits, "openFormattingElements");
+        }
+
         var resources = root.GetProperty("publicResources");
         return new AppHtmlPolicy {
+            MaxElements = maxElements,
+            MaxOpenFormattingElements = maxOpenFormatting,
             Elements = elements.ToFrozenSet(),
             RemoveWithoutAttributes = Strings(root, "removeWithoutAttributes").ToFrozenSet(),
             RequiredAttributes = required.ToFrozenDictionary(),
@@ -103,7 +119,20 @@ sealed class AppHtmlPolicy {
     }
 
     static readonly string[] TopLevelKeys =
-        ["format", "elements", "removeWithoutAttributes", "requiredAttributes", "classes", "attributes", "publicResources"];
+        ["format", "elements", "removeWithoutAttributes", "requiredAttributes", "classes", "attributes", "limits", "publicResources"];
+
+    static readonly string[] LimitKeys = ["elements", "openFormattingElements"];
+
+    /// <summary>A limit in the policy's "limits": a whole number above zero, or null when it is absent.</summary>
+    static int? Limit(JsonElement limits, string name) {
+        if (!limits.TryGetProperty(name, out var v)) {
+            return null;
+        }
+        if (v.ValueKind != JsonValueKind.Number || !v.TryGetInt32(out var n) || n < 1) {
+            throw new FormatException($"The policy's limit \"{name}\" must be a whole number above zero.");
+        }
+        return n;
+    }
 
     static readonly string[] RuleKeys =
         ["names", "elements", "any", "pattern", "values", "ignoreCase", "classList", "publicResource"];

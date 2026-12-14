@@ -24,6 +24,8 @@ public class DevServerTest : IAsyncLifetime {
                 if (r.path === 'same') return { redirect: '' };
                 if (r.path === 'bad') return { html: 'no status' };
                 if (r.path === 'boom') throw new Error('boom');
+                if (r.path === 'many') return { status: 200, html: '<br>'.repeat(10001) };
+                if (r.path === 'open') return { status: 200, html: '<b><i><u><strong><em><small><code><b><i>x' };
                 if (r.path === 'huge') {
                     const huge = context.publicUrl('logo.png').replace('logo.png', 'huge.png');
                     return { status: 200, html: `<p>x<img src="${huge}" alt="huge"></p>` };
@@ -220,6 +222,24 @@ public class DevServerTest : IAsyncLifetime {
 
         var missing = await client.GetAsync(Apps + "/hello/missing");
         Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
+    }
+
+    [Fact]
+    public async Task PagesOverALimitShowAnErrorPageThatSaysWhy() {
+        var many = await client.GetAsync($"{Apps}/hello/many");
+        Assert.Equal(HttpStatusCode.InternalServerError, many.StatusCode);
+        var manyBody = await many.Content.ReadAsStringAsync();
+        Assert.Contains("This app&#39;s page cannot be shown", manyBody);
+        Assert.Contains("The page holds more than 10,000 elements.", manyBody);
+        Assert.Contains("Show fewer rows or items on one page", manyBody);
+        Assert.DoesNotContain("<br>", manyBody);
+
+        var open = await client.GetAsync($"{Apps}/hello/open");
+        Assert.Equal(HttpStatusCode.InternalServerError, open.StatusCode);
+        var openBody = await open.Content.ReadAsStringAsync();
+        Assert.Contains("more than 8 formatting elements, such as &lt;b&gt; or &lt;i&gt;, open at once", openBody);
+        Assert.Contains("with its end tag", openBody);
+        Assert.Contains("sandbox allow-forms", open.Headers.GetValues("Content-Security-Policy").Single());
     }
 
     [Fact]

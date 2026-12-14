@@ -24,6 +24,29 @@ public class AppHtmlPolicyTest {
         Assert.Equal(AppHtmlPolicy.RuleKind.PublicResource, policy.RuleFor("img", "src")!.Kind);
         Assert.Null(policy.RuleFor("a", "href"));
         Assert.Equal(2 * 1024 * 1024, policy.PublicResourceMaxBytes);
+        Assert.Equal(10_000, policy.MaxElements);
+        Assert.Equal(8, policy.MaxOpenFormattingElements);
+    }
+
+    [Fact]
+    public void LimitsAreOptional() {
+        var policy = WithAttributes("");
+        Assert.Null(policy.MaxElements);
+        Assert.Null(policy.MaxOpenFormattingElements);
+        var one = AppHtmlPolicy.Parse(Minimal.Replace("ATTRS", "").Replace("\"classes\"", "\"limits\": { \"elements\": 5 }, \"classes\""));
+        Assert.Equal(5, one.MaxElements);
+        Assert.Null(one.MaxOpenFormattingElements);
+    }
+
+    [Theory]
+    [InlineData("{ \"depth\": 5 }", "Unknown key")]
+    [InlineData("{ \"elements\": 0 }", "whole number above zero")]
+    [InlineData("{ \"elements\": 1.5 }", "whole number above zero")]
+    [InlineData("{ \"openFormattingElements\": \"8\" }", "whole number above zero")]
+    public void RejectsLimitsItCannotApply(string limits, string message) {
+        var json = Minimal.Replace("ATTRS", "").Replace("\"classes\"", "\"limits\": " + limits + ", \"classes\"");
+        var e = Assert.Throws<FormatException>(() => AppHtmlPolicy.Parse(json));
+        Assert.Contains(message, e.Message);
     }
 
     [Fact]
