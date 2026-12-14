@@ -37,7 +37,15 @@ class Program {
                 .AddCommand<CliCommands.RunCommand>("run")
                 .WithDescription("Run a handler on the worker")
                 .WithExample("run", "cron")
-                .WithExample("run", "upload", "example.csv");
+                .WithExample("run", "upload", "example.csv")
+                .WithExample("run", "app", "--app", "hello")
+                .WithExample("run", "app", "--app", "hello", "--method", "POST", "--form", "name=Ada");
+
+            config
+                .AddCommand<CliCommands.DevCommand>("dev")
+                .WithDescription("Serve the worker's apps on a local web server, as a host would")
+                .WithExample("dev")
+                .WithExample("dev", "--port", "8080");
 
             config
                 .AddCommand<CliCommands.RunFileCommand>("run-file")

@@ -35,10 +35,7 @@ public sealed class PublicResources {
     /// <see cref="InvalidOperationException"/> when the work order gave no URL prefix.
     /// </summary>
     public string Url(string path) {
-        if (!TrellPath.TryParseRelativeKeepingCase(path, out var trellPath)
-            || path.EndsWith('/')
-            || trellPath.PathSegments.Contains(".")
-        ) {
+        if (!TryParsePath(path, out var trellPath)) {
             throw new ArgumentException(
                 $"\"{path}\" is not a valid public resource path. Use a path relative to "
                     + $"{DirectoryPath} made of letters, digits, '_', '-', '.', and '/', "
@@ -85,7 +82,26 @@ public sealed class PublicResources {
             );
         }
 
-        var encoded = string.Join('/', trellPath.PathSegments.Select(Uri.EscapeDataString));
+        return UrlUnder(urlPrefix, trellPath.PathSegments);
+    }
+
+    /// <summary>Whether <paramref name="path"/> follows the path rules of <see cref="Url"/>.</summary>
+    public static bool IsValidPath(string path) => TryParsePath(path, out _);
+
+    static bool TryParsePath(string path, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out TrellPath? trellPath) =>
+        TrellPath.TryParseRelativeKeepingCase(path, out trellPath)
+        && !path.EndsWith('/')
+        && !trellPath.PathSegments.Contains(".");
+
+    /// <summary>
+    /// The URL under <paramref name="urlPrefix"/> of the file at <paramref name="path"/>, a
+    /// path for which <see cref="IsValidPath"/> is true. Unlike <see cref="Url"/>, it does not
+    /// look at the disk.
+    /// </summary>
+    public static string UrlUnder(string urlPrefix, string path) => UrlUnder(urlPrefix, path.Split('/'));
+
+    static string UrlUnder(string urlPrefix, IEnumerable<string> segments) {
+        var encoded = string.Join('/', segments.Select(Uri.EscapeDataString));
         return urlPrefix.EndsWith('/') ? urlPrefix + encoded : urlPrefix + "/" + encoded;
     }
 

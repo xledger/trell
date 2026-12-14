@@ -71,6 +71,7 @@
 
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="AngleSharp" />
     <PackageReference Include="Microsoft.Diagnostics.NETCore.Client" />
     <PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" />
     <PackageReference Include="Serilog" />
@@ -97,6 +98,12 @@
   <!-- The agent skill installed by `trell install-skill`. BundledSkill.cs reads these by name. -->
   <ItemGroup>
     <EmbeddedResource Include="Skill\**\*" LogicalName="TrellSkill/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <!-- The app HTML policy and platform stylesheet. AppHtmlPolicy.cs reads these by name. -->
+  <ItemGroup>
+    <EmbeddedResource Include="Apps\Policy\app-html-policy.json" LogicalName="TrellApps/app-html-policy.json" />
+    <EmbeddedResource Include="Apps\Policy\platform.css" LogicalName="TrellApps/platform.css" />
   </ItemGroup>
 
   <ItemGroup>

@@ -1,0 +1,701 @@
+{
+  "format": "trell-app-html-corpus/1",
+  "publicResources": {
+    "prefix": "https://assets.example.test/w/1/public/",
+    "files": [
+      "logo.png",
+      "img/photo.jpg"
+    ]
+  },
+  "cases": [
+    {
+      "name": "plain text stays",
+      "input": "Hello, world",
+      "expected": "Hello, world"
+    },
+    {
+      "name": "allowed elements stay",
+      "input": "<h1>Title</h1><p><strong>bold</strong> and <em>em</em></p><ul><li>one</li></ul>",
+      "expected": "<h1>Title</h1><p><strong>bold</strong> and <em>em</em></p><ul><li>one</li></ul>"
+    },
+    {
+      "name": "character references are kept as text",
+      "input": "<div>&nbsp;&amp;&lt;&quot;=@`+</div>",
+      "expected": "<div>\u00a0&amp;&lt;&#34;&#61;&#64;&#96;&#43;</div>"
+    },
+    {
+      "name": "stray less-than is text",
+      "input": "1 < 2",
+      "expected": "1 &lt; 2"
+    },
+    {
+      "name": "unclosed tags are closed",
+      "input": "<p><strong>x",
+      "expected": "<p><strong>x</strong></p>"
+    },
+    {
+      "name": "unclosed paragraphs are closed",
+      "input": "<p>x<p>y",
+      "expected": "<p>x</p><p>y</p>"
+    },
+    {
+      "name": "comments go",
+      "input": "<p>a<!-- secret -->b</p>",
+      "expected": "<p>ab</p>"
+    },
+    {
+      "name": "script goes with its content",
+      "input": "<p>a</p><script>alert(1)</script><p>b</p>",
+      "expected": "<p>a</p><p>b</p>"
+    },
+    {
+      "name": "markup inside script goes",
+      "input": "<script><p>x</p></script>y",
+      "expected": "y"
+    },
+    {
+      "name": "style goes with its content",
+      "input": "<style>p { color: red }</style><p>x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "style inside an allowed element goes",
+      "input": "<p><style>x</style>y</p>",
+      "expected": "<p>y</p>"
+    },
+    {
+      "name": "style attribute goes",
+      "input": "<p style=\"color: red\">x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "event handler attributes go",
+      "input": "<div onclick=\"alert(1)\" onmouseover=\"alert(2)\">x</div>",
+      "expected": "<div>x</div>"
+    },
+    {
+      "name": "title attribute goes",
+      "input": "<div id=\"main\" class=\"app-card\" title=\"t\">x</div>",
+      "expected": "<div id=\"main\" class=\"app-card\">x</div>"
+    },
+    {
+      "name": "links lose their element and keep their text",
+      "input": "<p><a href=\"https://example.com/\">go</a></p>",
+      "expected": "<p>go</p>"
+    },
+    {
+      "name": "javascript link keeps only its text",
+      "input": "<a href=\"javascript:alert(1)\">x</a>",
+      "expected": "x"
+    },
+    {
+      "name": "link around a paragraph keeps the paragraph",
+      "input": "<a href=\"x\"><p>y</p></a>",
+      "expected": "<p>y</p>"
+    },
+    {
+      "name": "unknown elements are unwrapped",
+      "input": "<custom-thing><b>x</b></custom-thing>",
+      "expected": "<b>x</b>"
+    },
+    {
+      "name": "font is unwrapped",
+      "input": "<font color=red>x</font>",
+      "expected": "x"
+    },
+    {
+      "name": "iframe goes with its content",
+      "input": "<iframe src=\"https://example.com/\">a</iframe><p>x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "frameset and frame go",
+      "input": "<frameset><frame src=x></frameset>x",
+      "expected": "x"
+    },
+    {
+      "name": "embed goes",
+      "input": "<embed src=x>y",
+      "expected": "y"
+    },
+    {
+      "name": "title goes with its content",
+      "input": "<title>t</title>z",
+      "expected": "z"
+    },
+    {
+      "name": "meta and base go",
+      "input": "<meta http-equiv=\"refresh\" content=\"0;url=https://example.com/\"><base href=\"https://example.com/\">x",
+      "expected": "x"
+    },
+    {
+      "name": "object is unwrapped",
+      "input": "<object data=\"x\"><p>x</p></object>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "template is unwrapped",
+      "input": "<template><p>x</p></template>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "template keeps no script",
+      "input": "<template><script>alert(1)</script></template>x",
+      "expected": "x"
+    },
+    {
+      "name": "noscript is unwrapped",
+      "input": "<noscript><p>x</p></noscript>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "noscript content does not become markup",
+      "input": "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\"></p></noscript>",
+      "expected": "<p></p>"
+    },
+    {
+      "name": "noembed keeps its markup",
+      "input": "<noembed><b>n</b></noembed>z",
+      "expected": "<b>n</b>z"
+    },
+    {
+      "name": "noframes keeps its markup",
+      "input": "<noframes><b>n</b></noframes>z",
+      "expected": "<b>n</b>z"
+    },
+    {
+      "name": "xmp content is text",
+      "input": "<xmp><b>x</b></xmp>",
+      "expected": "&lt;b&gt;x&lt;/b&gt;"
+    },
+    {
+      "name": "listing content is text",
+      "input": "<listing><b>x</b></listing>",
+      "expected": "&lt;b&gt;x&lt;/b&gt;"
+    },
+    {
+      "name": "plaintext content is text",
+      "input": "<p>a</p><plaintext><b>x",
+      "expected": "<p>a</p>&lt;b&gt;x"
+    },
+    {
+      "name": "svg goes and keeps its text",
+      "input": "<svg><circle r=\"1\"></circle><text>t</text></svg><p>x</p>",
+      "expected": "t<p>x</p>"
+    },
+    {
+      "name": "paragraph inside svg is kept",
+      "input": "<svg><p>x</p></svg>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "svg foreignObject is unwrapped",
+      "input": "<svg><foreignObject><p>x</p></foreignObject></svg>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "svg style does not run",
+      "input": "<svg><style><img src=x onerror=alert(1)></style></svg>",
+      "expected": ""
+    },
+    {
+      "name": "math is unwrapped",
+      "input": "<math><mi><b>x</b></mi></math>",
+      "expected": "<b>x</b>"
+    },
+    {
+      "name": "math mglyph style vector",
+      "input": "<math><mtext><table><mglyph><style><img src=x onerror=alert(1)>",
+      "expected": "<table></table>"
+    },
+    {
+      "name": "nested form math vector",
+      "input": "<form><math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>",
+      "expected": "<form></form><form></form>"
+    },
+    {
+      "name": "platform classes stay",
+      "input": "<div class=\"app-card app-stack\">x</div>",
+      "expected": "<div class=\"app-card app-stack\">x</div>"
+    },
+    {
+      "name": "class attribute goes when one class is not a platform class",
+      "input": "<div class=\"app-card evil\">x</div>",
+      "expected": "<div>x</div>"
+    },
+    {
+      "name": "empty class attribute goes",
+      "input": "<p class=\"\">x</p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "class keeps its spaces",
+      "input": "<div class=\" app-card \">x</div>",
+      "expected": "<div class=\" app-card \">x</div>"
+    },
+    {
+      "name": "vertical tab does not separate classes",
+      "input": "<div class=\"app-card\u000bapp-row\">x</div>",
+      "expected": "<div>x</div>"
+    },
+    {
+      "name": "span without attributes is unwrapped",
+      "input": "<p><span>x</span></p>",
+      "expected": "<p>x</p>"
+    },
+    {
+      "name": "span with an allowed attribute stays",
+      "input": "<span class=\"app-badge\">x</span>",
+      "expected": "<span class=\"app-badge\">x</span>"
+    },
+    {
+      "name": "span with a bad class is unwrapped",
+      "input": "<div class=\"\">x</div><span class=\"evil\">y</span>",
+      "expected": "<div>x</div>y"
+    },
+    {
+      "name": "span keeps an id",
+      "input": "<span id=\"s\">x</span>",
+      "expected": "<span id=\"s\">x</span>"
+    },
+    {
+      "name": "id must be an identifier",
+      "input": "<div id=\"main\">a</div><div id=\"1bad\">b</div>",
+      "expected": "<div id=\"main\">a</div><div>b</div>"
+    },
+    {
+      "name": "id is not allowed on p",
+      "input": "<p id=\"main\">a</p>",
+      "expected": "<p>a</p>"
+    },
+    {
+      "name": "label keeps for and id",
+      "input": "<label for=\"a\" id=\"b\">l</label>",
+      "expected": "<label for=\"a\" id=\"b\">l</label>"
+    },
+    {
+      "name": "form keeps method and loses action",
+      "input": "<form method=\"POST\" action=\"https://example.com/steal\"><input type=\"text\" name=\"q\"><button type=\"submit\">Go</button></form>",
+      "expected": "<form method=\"post\"><input type=\"text\" name=\"q\" /><button type=\"submit\">Go</button></form>"
+    },
+    {
+      "name": "form method dialog goes",
+      "input": "<form method=\"dialog\"><input name=\"a\"></form>",
+      "expected": "<form><input name=\"a\" /></form>"
+    },
+    {
+      "name": "password and file inputs lose their type",
+      "input": "<input type=\"password\" name=\"p\"><input type=\"file\" name=\"f\">",
+      "expected": "<input name=\"p\" /><input name=\"f\" />"
+    },
+    {
+      "name": "image input loses its type",
+      "input": "<input name=\"a\" value=\"x\" type=\"image\">",
+      "expected": "<input name=\"a\" value=\"x\" />"
+    },
+    {
+      "name": "input without allowed attributes goes",
+      "input": "<p><input type=\"password\"></p>",
+      "expected": "<p></p>"
+    },
+    {
+      "name": "input form attributes go",
+      "input": "<input type=\"submit\" name=\"x\" value=\"y\" form=\"f\" formmethod=\"get\">",
+      "expected": "<input type=\"submit\" name=\"x\" value=\"y\" />"
+    },
+    {
+      "name": "type values are lowercased",
+      "input": "<input type=\"CHECKBOX\" name=\"c\"><button type=\"SUBMIT\">y</button>",
+      "expected": "<input type=\"checkbox\" name=\"c\" /><button type=\"submit\">y</button>"
+    },
+    {
+      "name": "type case folding is ASCII only",
+      "input": "<input type=\"chec\u212abox\" name=\"c\">",
+      "expected": "<input name=\"c\" />"
+    },
+    {
+      "name": "boolean attributes keep their value",
+      "input": "<input type=\"checkbox\" name=\"c\" checked=\"\"><input name=\"d\" disabled=\"false\"><select name=\"s\" required=\"\"><option value=\"1\" selected=\"yes\">One</option></select>",
+      "expected": "<input type=\"checkbox\" name=\"c\" checked=\"\" /><input name=\"d\" disabled=\"false\" /><select name=\"s\" required=\"\"><option value=\"1\" selected=\"yes\">One</option></select>"
+    },
+    {
+      "name": "valueless attributes take their name as value",
+      "input": "<input type=\"checkbox\" name=\"c\" checked><select name=\"s\" required><option value=\"1\" selected>One</option></select>",
+      "expected": "<input type=\"checkbox\" name=\"c\" checked=\"checked\" /><select name=\"s\" required=\"required\"><option value=\"1\" selected=\"selected\">One</option></select>"
+    },
+    {
+      "name": "valueless value and id",
+      "input": "<input name=\"a\" value><div id>x</div>",
+      "expected": "<input name=\"a\" value=\"value\" /><div id=\"id\">x</div>"
+    },
+    {
+      "name": "attribute values are escaped",
+      "input": "<input name=\"a\" value=\"a&quot;b'c<d>&amp;\">",
+      "expected": "<input name=\"a\" value=\"a&#34;b&#39;c&lt;d&gt;&amp;\" />"
+    },
+    {
+      "name": "numeric attributes must be digits",
+      "input": "<textarea name=\"t\" rows=\"3\" cols=\"x\">hi</textarea>",
+      "expected": "<textarea name=\"t\" rows=\"3\">hi</textarea>"
+    },
+    {
+      "name": "numeric attributes keep leading zeros",
+      "input": "<input name=\"a\" maxlength=\"0010\">",
+      "expected": "<input name=\"a\" maxlength=\"0010\" />"
+    },
+    {
+      "name": "formaction goes",
+      "input": "<button type=\"submit\" formaction=\"https://example.com/\">Go</button>",
+      "expected": "<button type=\"submit\">Go</button>"
+    },
+    {
+      "name": "button type must be submit or reset",
+      "input": "<button type=\"button\">x</button>",
+      "expected": "<button>x</button>"
+    },
+    {
+      "name": "textarea content stays text",
+      "input": "<textarea name=\"t\"><script>alert(1)</script></textarea>",
+      "expected": "<textarea name=\"t\">&lt;script&gt;alert(1)&lt;/script&gt;</textarea>"
+    },
+    {
+      "name": "textarea ends at the first end tag",
+      "input": "<textarea name=\"t\"><!--</textarea><img src=x onerror=1>--></textarea>",
+      "expected": "<textarea name=\"t\">&lt;!--</textarea>--&gt;"
+    },
+    {
+      "name": "pre keeps its newlines",
+      "input": "<pre>\n\nx</pre>",
+      "expected": "<pre>\n\nx</pre>"
+    },
+    {
+      "name": "line separator stays",
+      "input": "<p>\u2028x</p>",
+      "expected": "<p>\u2028x</p>"
+    },
+    {
+      "name": "select with options",
+      "input": "<select name=\"s\"><optgroup><option value=\"1\">a</option></optgroup></select>",
+      "expected": "<select name=\"s\"><optgroup><option value=\"1\">a</option></optgroup></select>"
+    },
+    {
+      "name": "table cells keep colspan",
+      "input": "<table class=\"app-table\"><tr><td colspan=\"2\">x</td></tr></table>",
+      "expected": "<table class=\"app-table\"><tbody><tr><td colspan=\"2\">x</td></tr></tbody></table>"
+    },
+    {
+      "name": "table parts stay",
+      "input": "<table><caption>c</caption><colgroup><col></colgroup><tr><th rowspan=\"2\">h</th></tr></table>",
+      "expected": "<table><caption>c</caption><tbody><tr><th rowspan=\"2\">h</th></tr></tbody></table>"
+    },
+    {
+      "name": "form inside a table cell",
+      "input": "<table><td>x<form><input name=\"a\"></form></td></table>",
+      "expected": "<table><tbody><tr><td>x<form><input name=\"a\" /></form></td></tr></tbody></table>"
+    },
+    {
+      "name": "hr and br stay",
+      "input": "<hr class=\"app-divider\"><br>",
+      "expected": "<hr class=\"app-divider\" /><br />"
+    },
+    {
+      "name": "dd on its own stays",
+      "input": "<dd>x</dd>",
+      "expected": "<dd>x</dd>"
+    },
+    {
+      "name": "image of a public resource stays",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png\" alt=\"Logo\" width=\"64\" height=\"32\" class=\"app-card\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" alt=\"Logo\" width=\"64\" height=\"32\" class=\"app-card\" />"
+    },
+    {
+      "name": "image in a public subdirectory stays",
+      "input": "<p><img src=\"https://assets.example.test/w/1/public/img/photo.jpg\" alt=\"\"></p>",
+      "expected": "<p><img src=\"https://assets.example.test/w/1/public/img/photo.jpg\" alt=\"\" /></p>"
+    },
+    {
+      "name": "image of a missing file goes",
+      "input": "<p><img src=\"https://assets.example.test/w/1/public/missing.png\" alt=\"x\"></p>",
+      "expected": "<p></p>"
+    },
+    {
+      "name": "image from another site goes",
+      "input": "<img src=\"https://example.com/track.png\">",
+      "expected": ""
+    },
+    {
+      "name": "image url must match exactly",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png?x=1\"><img src=\"HTTPS://assets.example.test/w/1/public/logo.png\"><img src=\"https://assets.example.test/w/1/public/../1/public/logo.png\">",
+      "expected": ""
+    },
+    {
+      "name": "image url with a leading space goes",
+      "input": "<img src=\" https://assets.example.test/w/1/public/logo.png\">",
+      "expected": ""
+    },
+    {
+      "name": "image url with an escaped dot goes",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo%2Epng\">",
+      "expected": ""
+    },
+    {
+      "name": "image url with a character reference stays",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo&#46;png\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" />"
+    },
+    {
+      "name": "image tag and attribute names ignore case",
+      "input": "<IMG SRC=\"https://assets.example.test/w/1/public/logo.png\" ALT=\"a\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" alt=\"a\" />"
+    },
+    {
+      "name": "first of two src attributes counts",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png\" src=\"https://example.com/x.png\"><img src=\"https://example.com/x.png\" src=\"https://assets.example.test/w/1/public/logo.png\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" /><img src=\"https://assets.example.test/w/1/public/logo.png\" />",
+      "trellOutput": "<img src=\"https://assets.example.test/w/1/public/logo.png\">",
+      "divergence": "When an attribute is repeated, the reference tries each copy until one passes. Trell reads only the first, as a browser does."
+    },
+    {
+      "name": "image element spelled image",
+      "input": "<image src=\"https://assets.example.test/w/1/public/logo.png\">",
+      "expected": ""
+    },
+    {
+      "name": "data image goes",
+      "input": "<img src=\"data:image/png;base64,iVBORw0KGgo=\">",
+      "expected": ""
+    },
+    {
+      "name": "image without src goes",
+      "input": "<img alt=\"x\" width=\"1\">",
+      "expected": ""
+    },
+    {
+      "name": "image keeps only allowed attributes",
+      "input": "<img src=\"https://assets.example.test/w/1/public/logo.png\" onerror=\"alert(1)\" width=\"100%\" srcset=\"https://example.com/a.png 2x\">",
+      "expected": "<img src=\"https://assets.example.test/w/1/public/logo.png\" />"
+    },
+    {
+      "name": "list item on its own",
+      "input": "<li>x</li>",
+      "expected": "<ul><li>x</li></ul>",
+      "trellOutput": "<li>x</li>",
+      "divergence": "The reference puts a list item that is outside a list into a new <ul>. Trell keeps it where it is, as a browser does."
+    },
+    {
+      "name": "option on its own",
+      "input": "<option>x</option>",
+      "expected": "<select><option>x</option></select>",
+      "trellOutput": "",
+      "divergence": "The reference puts an option that is outside a select into a new <select>. Trell removes the option and its content."
+    },
+    {
+      "name": "option with selected on its own",
+      "input": "<option value=\"1\" selected>x</option>",
+      "expected": "<select><option value=\"1\" selected=\"selected\">x</option></select>",
+      "trellOutput": "",
+      "divergence": "The reference puts an option that is outside a select into a new <select>. Trell removes the option and its content."
+    },
+    {
+      "name": "option after an input inside a select",
+      "input": "<select><input name=a><option>x",
+      "expected": "<select></select><input name=\"a\" /><select><option>x</option></select>",
+      "trellOutput": "<select></select><input name=\"a\">",
+      "divergence": "A browser closes a select at an <input> inside it, so the option that follows is outside any select. The reference puts it into a new <select>. Trell removes the option and its content."
+    },
+    {
+      "name": "table cell on its own",
+      "input": "<td>x</td>",
+      "expected": "<table><tbody><tr><td>x</td></tr></tbody></table>",
+      "trellOutput": "",
+      "divergence": "The reference builds a table around a cell that is outside a table. Trell removes the cell and its content."
+    },
+    {
+      "name": "table row on its own",
+      "input": "<tr><td>x</td></tr>",
+      "expected": "<table><tbody><tr><td>x</td></tr></tbody></table>",
+      "trellOutput": "",
+      "divergence": "The reference builds a table around a row that is outside a table. Trell removes the row and its content."
+    },
+    {
+      "name": "misnested bold and paragraph",
+      "input": "<b><p>x</b>y</p>",
+      "expected": "<b><p>x</p></b>y",
+      "trellOutput": "<b></b><p><b>x</b>y</p>",
+      "divergence": "The reference closes misnested tags its own way. Trell nests them as a browser does."
+    },
+    {
+      "name": "bold inside option",
+      "input": "<select name=\"s\"><option>a<b>x</b></option></select>",
+      "expected": "<select name=\"s\"><option>a<b>x</b></option></select>"
+    },
+    {
+      "name": "stray end tag",
+      "input": "x</p>y",
+      "expected": "xy"
+    },
+    {
+      "name": "text directly in a table",
+      "input": "<table>x<tr><td>y</td></tr></table>",
+      "expected": "<table></table>x<table><tbody><tr><td>y</td></tr></tbody></table>",
+      "trellOutput": "<table><tbody><tr><td>y</td></tr></tbody></table>",
+      "divergence": "The reference moves text that is outside any cell out of the table and splits the table in two. Trell removes the text."
+    },
+    {
+      "name": "caption on its own",
+      "input": "<caption>c</caption>x",
+      "expected": "<table><caption>c</caption></table>x",
+      "trellOutput": "x",
+      "divergence": "The reference builds a table around a caption that is outside a table. Trell removes the caption and its content."
+    },
+    {
+      "name": "div inside select",
+      "input": "<select name=\"s\"><div>x</div></select>",
+      "expected": "<select name=\"s\"><div>x</div></select>"
+    },
+    {
+      "name": "heading misnested in a table",
+      "input": "<h1><table><h2>x",
+      "expected": "<h1><table></table></h1><h2>x</h2>",
+      "trellOutput": "<h1></h1><h2>x</h2><table></table>",
+      "divergence": "The reference closes misnested tags its own way. Trell nests them as a browser does."
+    },
+    {
+      "name": "cut-off tag at the end stays as text",
+      "input": "a<",
+      "expected": "a&lt;"
+    },
+    {
+      "name": "cut-off end tag at the end stays as text",
+      "input": "a</",
+      "expected": "a&lt;/"
+    },
+    {
+      "name": "bogus end tag goes",
+      "input": "a</<",
+      "expected": "a"
+    },
+    {
+      "name": "object keeps no text of its own",
+      "input": "<object>t<p>p</p>u</object>",
+      "expected": "<p>p</p>"
+    },
+    {
+      "name": "text in a span inside noscript goes",
+      "input": "<noscript><span>t</span><span class=\"app-badge\">k</span></noscript>",
+      "expected": "<span class=\"app-badge\">k</span>"
+    },
+    {
+      "name": "text in a table cell stays",
+      "input": "<table> <tr> <td>y</td> </tr> </table>",
+      "expected": "<table><tbody><tr><td>y</td></tr></tbody></table>"
+    },
+    {
+      "name": "whitespace in lists and selects goes",
+      "input": "<ul> <li>a</li> </ul><select name=\"s\"> <option>y</option> </select>",
+      "expected": "<ul><li>a</li></ul><select name=\"s\"><option>y</option></select>"
+    },
+    {
+      "name": "entities in textarea are decoded",
+      "input": "<textarea name=\"t\">&lt;b&gt;&amp;</Foo></textarea>",
+      "expected": "<textarea name=\"t\">&lt;b&gt;&amp;&lt;/Foo&gt;</textarea>"
+    },
+    {
+      "name": "case of tags in xmp text is kept",
+      "input": "<xmp></Foo>&amp;</xmp>",
+      "expected": "&lt;/Foo&gt;&amp;amp;"
+    },
+    {
+      "name": "nested forms become one",
+      "input": "<form><form>x</form></form>",
+      "expected": "<form>x</form>"
+    },
+    {
+      "name": "adjacent formatting is rebuilt",
+      "input": "<b>x<i>y</b>z</i>",
+      "expected": "<b>x<i>y</i></b><i>z</i>"
+    },
+    {
+      "name": "block closes a paragraph",
+      "input": "<p>x<div>y</div></p>",
+      "expected": "<p>x</p><div>y</div>"
+    },
+    {
+      "name": "cut-off tag after an element stays as text",
+      "input": "<p>a</p><",
+      "expected": "<p>a</p>&lt;"
+    },
+    {
+      "name": "cut-off tag alone stays as text",
+      "input": "<",
+      "expected": "&lt;"
+    },
+    {
+      "name": "cut-off end tag inside an element stays as text",
+      "input": "<b></",
+      "expected": "<b>&lt;/</b>"
+    },
+    {
+      "name": "unfinished declaration at the end",
+      "input": "<p>a</p><!",
+      "expected": "<p>a</p>&lt;!",
+      "trellOutput": "<p>a</p>",
+      "divergence": "The reference keeps an unfinished comment or declaration at the end of the input as text. Trell reads it as a comment, as a browser does, and removes it."
+    },
+    {
+      "name": "control characters go from text",
+      "input": "<p>a\u0000b\u0001c\u000Bd\u007Fe\u0085f\u009Fg\tx\ny</p>",
+      "expected": "<p>abcdefg\tx\ny</p>"
+    },
+    {
+      "name": "noncharacters go and U+FFFD stays",
+      "input": "<p>a\uFFFEb\uFFFFc\uFDD0d\uFFFDe\uD83F\uDFFEf\uD83D\uDE00g</p>",
+      "expected": "<p>abcd&#xfffd;ef&#x1f600;g</p>"
+    },
+    {
+      "name": "references to banned characters go",
+      "input": "<p>a&#0;b&#x0;c&#1;d&#xD800;e&#xFFFE;f&#x81;g&#x1FFFF;h</p>",
+      "expected": "<p>abcdefgh</p>"
+    },
+    {
+      "name": "references that stay",
+      "input": "<p>a&#xFFFD;b&#x110000;c&#128;d&#9;e</p>",
+      "expected": "<p>a&#xfffd;b&#xfffd;c\u20ACd\te</p>"
+    },
+    {
+      "name": "banned characters go from attribute values",
+      "input": "<input name=\"a\" value=\"x\u0000y\u0001z&#0;w&#11;v\uFFFDu\">",
+      "expected": "<input name=\"a\" value=\"xyzwv&#xfffd;u\" />"
+    },
+    {
+      "name": "banned characters go before a rule judges the value",
+      "input": "<div id=\"a\u0001b\" class=\"app-card\u0000\">x</div>",
+      "expected": "<div id=\"ab\" class=\"app-card\">x</div>"
+    },
+    {
+      "name": "banned characters go from textarea and a reference in xmp stays text",
+      "input": "<textarea name=\"a\">x\u0000y&#0;z\u0001w</textarea><xmp>a&#0;b\u0000c\u0001d</xmp>",
+      "expected": "<textarea name=\"a\">xyzw</textarea>a&amp;#0;bcd"
+    },
+    {
+      "name": "eight formatting elements open at once are kept",
+      "input": "<b><i><u><strong><em><small><code><b>x</b></code></small></em></strong></u></i></b>",
+      "expected": "<b><i><u><strong><em><small><code><b>x</b></code></small></em></strong></u></i></b>"
+    },
+    {
+      "name": "formatting elements that close do not add up",
+      "input": "<p><b>a</b><i>b</i><u>c</u><b>d</b><i>e</i><u>f</u><b>g</b><i>h</i><u>i</u></p>",
+      "expected": "<p><b>a</b><i>b</i><u>c</u><b>d</b><i>e</i><u>f</u><b>g</b><i>h</i><u>i</u></p>"
+    },
+    {
+      "name": "nine formatting elements open at once reject the page",
+      "input": "<b><i><u><strong><em><small><code><b><i>x</i></b></code></small></em></strong></u></i></b>",
+      "rejected": "openFormattingElements"
+    },
+    {
+      "name": "nine formatting elements left open reject the page",
+      "input": "<p>a</p><b><i><u><strong><em><small><code><b><i>x",
+      "rejected": "openFormattingElements"
+    }
+  ]
+}

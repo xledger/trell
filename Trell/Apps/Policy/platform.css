@@ -1,0 +1,21 @@
+.app-message { font-family: system-ui, sans-serif; color: #374151; max-width: 28rem; margin: 3rem auto; padding: 0 1rem; text-align: center; }
+.app-heading { font-size: 1.5rem; font-weight: 600; margin: 0 0 .5rem; }
+.app-subheading { font-size: 1.125rem; font-weight: 600; margin: 0 0 .25rem; }
+.app-text { font-size: 1rem; }
+.app-text-muted { color: #6b7280; }
+.app-card { border: 1px solid #d1d5db; border-radius: .375rem; padding: 1rem; margin: 0 0 1rem; }
+.app-divider { border: none; border-top: 1px solid #d1d5db; margin: 1rem 0; }
+.app-stack > * + * { margin-top: .5rem; }
+.app-row { display: flex; gap: .5rem; align-items: center; }
+.app-table { border-collapse: collapse; width: 100%; }
+.app-table th, .app-table td { border: 1px solid #d1d5db; padding: .5rem; text-align: left; }
+.app-label { display: block; font-weight: 500; margin-bottom: .25rem; }
+.app-help-text { font-size: .875rem; color: #6b7280; }
+.app-error { color: #b91c1c; font-size: .875rem; }
+.app-input, .app-select, .app-textarea { border: 1px solid #9ca3af; border-radius: .25rem; padding: .375rem .5rem; font: inherit; }
+.app-button { border: 1px solid #9ca3af; border-radius: .25rem; padding: .375rem .75rem; background: #fff; cursor: pointer; }
+.app-button-primary { background: #1d4ed8; border-color: #1d4ed8; color: #fff; }
+.app-button-secondary { background: #e5e7eb; }
+.app-badge { display: inline-block; border-radius: 9999px; padding: .125rem .5rem; font-size: .75rem; }
+.app-badge-success { background: #dcfce7; color: #166534; }
+.app-badge-error { background: #fee2e2; color: #991b1b; }

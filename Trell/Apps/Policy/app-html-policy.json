@@ -1,0 +1,113 @@
+{
+  "format": "trell-app-html-policy/1",
+  "elements": [
+    "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+    "strong", "em", "b", "i", "u", "br", "hr", "small", "blockquote", "pre", "code",
+    "ul", "ol", "li", "dl", "dt", "dd",
+    "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+    "form", "fieldset", "legend", "label", "button", "input", "select", "option", "optgroup", "textarea",
+    "img"
+  ],
+  "removeWithoutAttributes": ["span", "input"],
+  "requiredAttributes": {
+    "img": ["src"]
+  },
+  "classes": [
+    "app-heading", "app-subheading", "app-text", "app-text-muted",
+    "app-card", "app-divider", "app-stack", "app-row",
+    "app-table", "app-label", "app-help-text", "app-error",
+    "app-input", "app-select", "app-textarea",
+    "app-button", "app-button-primary", "app-button-secondary",
+    "app-badge", "app-badge-success", "app-badge-error"
+  ],
+  "attributes": [
+    {
+      "names": ["class"],
+      "elements": [
+        "div", "span", "p", "h1", "h2", "h3", "h4", "h5", "h6",
+        "strong", "em", "b", "i", "u", "br", "hr", "small", "blockquote", "pre", "code",
+        "ul", "ol", "li", "dl", "dt", "dd",
+        "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+        "form", "fieldset", "legend", "label", "button", "input", "select", "option", "optgroup", "textarea",
+        "img"
+      ],
+      "classList": true
+    },
+    {
+      "names": ["id", "for"],
+      "elements": ["label", "input", "select", "textarea", "button", "fieldset", "div", "span"],
+      "pattern": "[A-Za-z][A-Za-z0-9_.-]{0,63}"
+    },
+    {
+      "names": ["name"],
+      "elements": ["input", "select", "textarea", "button"],
+      "pattern": "[A-Za-z][A-Za-z0-9_.-]{0,63}"
+    },
+    {
+      "names": ["value"],
+      "elements": ["input", "button", "option"],
+      "any": true
+    },
+    {
+      "names": ["placeholder"],
+      "elements": ["input", "textarea"],
+      "any": true
+    },
+    {
+      "names": ["type"],
+      "elements": ["input"],
+      "values": ["text", "number", "email", "tel", "date", "checkbox", "radio", "hidden", "submit", "search"],
+      "ignoreCase": true
+    },
+    {
+      "names": ["method"],
+      "elements": ["form"],
+      "values": ["get", "post"],
+      "ignoreCase": true
+    },
+    {
+      "names": ["type"],
+      "elements": ["button"],
+      "values": ["submit", "reset"],
+      "ignoreCase": true
+    },
+    {
+      "names": ["required", "disabled", "readonly", "multiple", "checked", "selected"],
+      "elements": ["input", "select", "option", "textarea", "fieldset", "button"],
+      "any": true
+    },
+    {
+      "names": ["maxlength", "min", "max", "step", "rows", "cols", "size"],
+      "elements": ["input", "textarea", "select"],
+      "pattern": "[0-9]{1,9}"
+    },
+    {
+      "names": ["colspan", "rowspan"],
+      "elements": ["td", "th"],
+      "pattern": "[0-9]{1,9}"
+    },
+    {
+      "names": ["src"],
+      "elements": ["img"],
+      "publicResource": true
+    },
+    {
+      "names": ["alt"],
+      "elements": ["img"],
+      "any": true
+    },
+    {
+      "names": ["width", "height"],
+      "elements": ["img"],
+      "pattern": "[0-9]{1,5}"
+    }
+  ],
+  "limits": {
+    "elements": 10000,
+    "openFormattingElements": 8
+  },
+  "publicResources": {
+    "extensions": ["png", "jpg", "jpeg", "gif", "webp", "avif", "ico", "svg"],
+    "maxBytes": 2097152
+  }
+}

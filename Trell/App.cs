@@ -23,10 +23,12 @@ class App(
 ) : IDisposable {
     bool disposedComplete;
 
-    internal static void BootstrapLogger(LogEventLevel? level) {
+    // With toStandardError, every log line goes to stderr, which leaves stdout for a command's
+    // own output, such as the HTML that `trell run app` prints.
+    internal static void BootstrapLogger(LogEventLevel? level, bool toStandardError = false) {
         Log.Logger = new LoggerConfiguration().MinimumLevel
             .Is(level ?? LogEventLevel.Information)
-            .WriteTo.Console()
+            .WriteTo.Console(standardErrorFromLevel: toStandardError ? LogEventLevel.Verbose : null)
             .CreateBootstrapLogger();
     }
 
