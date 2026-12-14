@@ -113,23 +113,69 @@ public class TrellServer : Rpc.TrellServer.TrellServerBase {
             throw new TrellUserException(error);
         }
 
-        // Delete the worker's data directory
-        if (Directory.Exists(dir.ToString())) {
-            // Remove ReadOnly flag from files so we can delete them
-            foreach (var filePath in Directory.EnumerateFiles(
-                dir.ToString(),
-                "*",
-                SearchOption.AllDirectories
-            )) {
-                var attrs = File.GetAttributes(filePath);
-                if (attrs.HasFlag(FileAttributes.ReadOnly)) {
-                    File.SetAttributes(filePath, attrs & ~FileAttributes.ReadOnly);
-                }
-            }
-            Directory.Delete(dir, true);
-        }
+        DeleteWorkerDirectory(dir.ToString());
 
         return r;
+    }
+
+    /// <summary>
+    /// Deletes a worker's directory and everything in it. A link inside it (a symbolic link or
+    /// a junction) is deleted as a link: the walk never enters it, and nothing it points to is
+    /// changed or deleted. If <paramref name="dir"/> is itself a link, only the link is deleted.
+    /// ReadOnly is cleared only on real files and directories inside the tree, so they can be
+    /// deleted on Windows.
+    /// </summary>
+    internal static void DeleteWorkerDirectory(string dir) {
+        var root = new DirectoryInfo(dir);
+        if (IsLink(root)) {
+            DeleteLink(root);
+        } else if (root.Exists) {
+            DeleteTree(root);
+        }
+    }
+
+    static readonly EnumerationOptions DeleteEnumeration = new() {
+        // The defaults skip hidden and system entries, which must be deleted too.
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        MatchType = MatchType.Simple,
+        RecurseSubdirectories = false,
+    };
+
+    static bool IsLink(FileSystemInfo entry) =>
+        entry.Attributes != (FileAttributes)(-1)
+        && (entry.Attributes.HasFlag(FileAttributes.ReparsePoint) || entry.LinkTarget is not null);
+
+    static void DeleteTree(DirectoryInfo dir) {
+        foreach (var entry in dir.EnumerateFileSystemInfos("*", DeleteEnumeration)) {
+            if (IsLink(entry)) {
+                DeleteLink(entry);
+            } else if (entry is DirectoryInfo sub) {
+                DeleteTree(sub);
+            } else {
+                ClearReadOnly(entry);
+                entry.Delete();
+            }
+        }
+        ClearReadOnly(dir);
+        dir.Delete(recursive: false);
+    }
+
+    static void ClearReadOnly(FileSystemInfo entry) {
+        if (entry.Attributes.HasFlag(FileAttributes.ReadOnly)) {
+            entry.Attributes &= ~FileAttributes.ReadOnly;
+        }
+    }
+
+    // Removes the link entry itself. On Windows a directory link (symbolic link or junction)
+    // is removed with RemoveDirectory, which does not follow it; on Unix unlink removes any
+    // symbolic link without following it.
+    static void DeleteLink(FileSystemInfo link) {
+        if (OperatingSystem.IsWindows() && link.Attributes.HasFlag(FileAttributes.Directory)) {
+            Directory.Delete(link.FullName, recursive: false);
+        } else {
+            File.Delete(link.FullName);
+        }
     }
 
     public override Task<Empty> NotifyWorkerReady(WorkerReady request, ServerCallContext context) {
